@@ -7,7 +7,7 @@
         android:label="Gestão de gastos"
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
-        android:icon="@android:drawable/ic_menu_agenda">
+        android:icon="@drawable/ic_gastos_launcher">
         <activity
             android:name="com.marianacosta.gastos.MainActivity"
             android:exported="true"
