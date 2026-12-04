@@ -641,6 +641,17 @@ class _ImportReviewState extends State<ImportReview> {
   };
   bool pendingOnly = false;
 
+  void _confirm() {
+    try {
+      widget.plan.apply(selected);
+      Navigator.pop(context, selected);
+    } on FormatException catch (error) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pending = widget.plan.items.where((item) => !item.selectable).length;
@@ -703,9 +714,7 @@ class _ImportReviewState extends State<ImportReview> {
       bottomNavigationBar: SafeArea(
         minimum: const EdgeInsets.all(16),
         child: FilledButton(
-          onPressed: selected.isEmpty
-              ? null
-              : () => Navigator.pop(context, selected),
+          onPressed: selected.isEmpty ? null : _confirm,
           child: const Text('Confirmar importação'),
         ),
       ),
