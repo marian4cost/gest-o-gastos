@@ -2,78 +2,507 @@ package com.marianacosta.gastos
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
-    private var pending: MethodChannel.Result? = null
+    private var pendingPicker: MethodChannel.Result? = null
+    private var pendingInstaller: MethodChannel.Result? = null
+    private var pendingInstallFile: File? = null
+    private var progressSink: EventChannel.EventSink? = null
+    private val executor = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gastos/documentos")
             .setMethodCallHandler { call, result ->
-                when {
-                    call.method != "openWorkbook" -> result.notImplemented()
-                    pending != null -> result.error("busy", "Já há um arquivo em seleção.", null)
-                    else -> {
-                        pending = result
-                        val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                        }
+                if (call.method != "openWorkbook") {
+                    result.notImplemented()
+                } else if (pendingPicker != null) {
+                    result.error("busy", "Já há um arquivo em seleção.", null)
+                } else {
+                    pendingPicker = result
+                    val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = XLSX_MIME
+                    }
+                    try {
+                        startActivityForResult(chooser, PICK_WORKBOOK)
+                    } catch (_: Exception) {
+                        pendingPicker = null
+                        result.error("picker", "O seletor de documentos não pôde ser aberto.", null)
+                    }
+                }
+            }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_PROGRESS)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    progressSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    progressSink = null
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATES_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "check" -> executor.execute {
                         try {
-                            @Suppress("DEPRECATION")
-                            startActivityForResult(chooser, PICK_WORKBOOK)
+                            val update = latestUpdate()
+                            runOnUiThread { result.success(update) }
+                        } catch (error: UpdateException) {
+                            runOnUiThread { result.error(error.code, error.message, null) }
                         } catch (_: Exception) {
-                            pending = null
-                            result.error("picker", "O seletor de documentos não pôde ser aberto.", null)
+                            runOnUiThread {
+                                result.error("network", "Não foi possível verificar atualizações.", null)
+                            }
                         }
                     }
+
+                    "install" -> {
+                        if (pendingInstaller != null) {
+                            result.error("busy", "Uma atualização já está em andamento.", null)
+                        } else {
+                            val tag = call.argument<String>("tag")
+                            if (tag == null || !VERSION_TAG.matches(tag)) {
+                                result.error("release", "Versão de atualização inválida.", null)
+                            } else {
+                                pendingInstaller = result
+                                executor.execute {
+                                    try {
+                                        val file = downloadAndVerify(tag)
+                                        runOnUiThread { askToInstall(file) }
+                                    } catch (error: UpdateException) {
+                                        runOnUiThread {
+                                            pendingInstaller = null
+                                            result.error(error.code, error.message, null)
+                                        }
+                                    } catch (_: Exception) {
+                                        runOnUiThread {
+                                            pendingInstaller = null
+                                            result.error("download", "Não foi possível baixar a atualização.", null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> result.notImplemented()
                 }
             }
     }
 
-    @Deprecated("FlutterActivity forwards results through this callback.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_WORKBOOK) return
-        val result = pending ?: return
+
+        when (requestCode) {
+            PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)
+            ALLOW_INSTALLS -> {
+                val result = pendingInstaller ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
+                    val file = pendingInstallFile
+                    if (file == null) {
+                        pendingInstaller = null
+                        result.error("install", "O arquivo atualizado não está disponível.", null)
+                    } else {
+                        launchInstaller(file)
+                    }
+                } else {
+                    pendingInstaller = null
+                    pendingInstallFile?.delete()
+                    pendingInstallFile = null
+                    result.error("permission", "O Android não autorizou a instalação pelo app.", null)
+                }
+            }
+        }
+    }
+
+    private fun readSelectedWorkbook(resultCode: Int, data: Intent?) {
+        val result = pendingPicker ?: return
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
-            pending = null
+            pendingPicker = null
             result.success(null)
             return
         }
-        Thread {
+        executor.execute {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { stream ->
                     val output = ByteArrayOutputStream()
                     val buffer = ByteArray(8192)
                     while (true) {
-                        val read = stream.read(buffer)
-                        if (read == -1) break
-                        check(output.size() + read <= MAX_FILE_SIZE)
-                        output.write(buffer, 0, read)
+                        val count = stream.read(buffer)
+                        if (count == -1) break
+                        check(output.size() + count <= MAX_WORKBOOK_SIZE)
+                        output.write(buffer, 0, count)
                     }
                     output.toByteArray()
                 } ?: error("Documento indisponível")
                 runOnUiThread {
-                    pending = null
+                    pendingPicker = null
                     result.success(bytes)
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    pending = null
+                    pendingPicker = null
                     result.error("read", "Use um arquivo XLSX de até 10 MB.", null)
                 }
             }
-        }.start()
+        }
     }
 
+    private fun latestUpdate(): Map<String, Any>? {
+        val response = request(URL(LATEST_RELEASE_API), setOf(API_HOST))
+        val json = JSONObject(response.toString(Charsets.UTF_8))
+        if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
+        val tag = json.optString("tag_name")
+        if (!VERSION_TAG.matches(tag)) {
+            throw UpdateException("release", "A release não possui uma versão estável válida.")
+        }
+        val latest = parseVersion(tag.removePrefix("v"))
+        val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+        if (compareVersions(latest, parseVersion(currentVersion)) <= 0) return null
+
+        val releaseUrl = URI(json.optString("html_url"))
+        if (releaseUrl.scheme != "https" || releaseUrl.host != GITHUB_HOST ||
+            releaseUrl.path != "/$REPOSITORY/releases/tag/$tag") {
+            throw UpdateException("release", "A origem da release não é válida.")
+        }
+        val assets = json.optJSONArray("assets")
+            ?: throw UpdateException("asset", "Esta versão ainda não tem um APK.")
+        val matchingAssets = (0 until assets.length()).map { assets.getJSONObject(it) }
+            .filter { it.optString("name") == APK_NAME }
+        if (matchingAssets.size != 1) {
+            throw UpdateException("asset", "Esta versão ainda não tem um APK Android.")
+        }
+        val asset = matchingAssets.single()
+        val digest = asset.optString("digest")
+        if (!SHA256.matches(digest.removePrefix("sha256:"))) {
+            throw UpdateException("digest", "A release não publicou uma assinatura SHA-256 do APK.")
+        }
+        validateAssetUrl(asset, tag)
+        return mapOf(
+            "tag" to tag,
+            "version" to tag.removePrefix("v"),
+            "releaseNotes" to json.optString("body"),
+            "size" to asset.optLong("size", 0L),
+        )
+    }
+
+    private fun downloadAndVerify(tag: String): File {
+        val metadata = request(URL("$RELEASES_API/tags/$tag"), setOf(API_HOST))
+        val release = JSONObject(metadata.toString(Charsets.UTF_8))
+        if (release.optBoolean("draft") || release.optBoolean("prerelease") ||
+            release.optString("tag_name") != tag) {
+            throw UpdateException("release", "A release não está publicada como versão estável.")
+        }
+        val assets = release.optJSONArray("assets")
+            ?: throw UpdateException("asset", "O APK não está disponível.")
+        val matchingAssets = (0 until assets.length()).map { assets.getJSONObject(it) }
+            .filter { it.optString("name") == APK_NAME }
+        if (matchingAssets.size != 1) throw UpdateException("asset", "O APK não está disponível.")
+        val asset = matchingAssets.single()
+        val expectedDigest = asset.optString("digest").removePrefix("sha256:")
+        if (!SHA256.matches(expectedDigest)) {
+            throw UpdateException("digest", "A release não publicou uma assinatura SHA-256 válida.")
+        }
+        val downloadUri = validateAssetUrl(asset, tag)
+        val expectedSize = asset.optLong("size")
+        if (expectedSize <= 0 || expectedSize > MAX_APK_SIZE) {
+            throw UpdateException("size", "O tamanho do APK da release é inválido.")
+        }
+
+        val directory = File(cacheDir, "updates").apply { mkdirs() }
+        directory.listFiles()?.forEach { it.delete() }
+        val file = File.createTempFile("gastos-update-", ".apk", directory)
+        try {
+            val connection = openHttps(URL(downloadUri.toString()), setOf(GITHUB_HOST))
+            val actual = try {
+                val length = connection.contentLengthLong
+                if (length > MAX_APK_SIZE || (length > 0 && length != expectedSize)) {
+                    throw UpdateException("size", "O tamanho baixado não corresponde à release.")
+                }
+                connection.inputStream.use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var written = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            written += count
+                            if (written > expectedSize || written > MAX_APK_SIZE) {
+                                throw UpdateException("size", "O APK baixado excede o tamanho informado.")
+                            }
+                            output.write(buffer, 0, count)
+                            runOnUiThread { progressSink?.success(written.toDouble() / expectedSize) }
+                        }
+                        if (written != expectedSize) {
+                            throw UpdateException("size", "O download do APK foi interrompido.")
+                        }
+                    }
+                }
+                sha256(file)
+            } finally {
+                connection.disconnect()
+            }
+            if (!actual.equals(expectedDigest, ignoreCase = true)) {
+                throw UpdateException("digest", "A verificação SHA-256 do APK falhou.")
+            }
+            validateApk(file, tag)
+            return file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+    }
+
+    private fun validateAssetUrl(asset: JSONObject, tag: String): URI {
+        val download = URI(asset.optString("browser_download_url"))
+        val expectedPath = "/$REPOSITORY/releases/download/$tag/$APK_NAME"
+        if (download.scheme != "https" || download.host != GITHUB_HOST ||
+            download.path != expectedPath) {
+            throw UpdateException("asset", "O link do APK não pertence à release oficial.")
+        }
+        return download
+    }
+
+    private fun validateApk(file: File, tag: String) {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val candidate = packageManager.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: throw UpdateException("apk", "O arquivo baixado não é um APK instalável.")
+        if (candidate.packageName != packageName) {
+            throw UpdateException("package", "O APK pertence a outro aplicativo.")
+        }
+        if (candidate.versionName != tag.removePrefix("v")) {
+            throw UpdateException("version", "A versão interna do APK não corresponde à release.")
+        }
+        val candidateCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            candidate.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            candidate.versionCode.toLong()
+        }
+        val installed = packageManager.getPackageInfo(packageName, 0)
+        val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installed.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            installed.versionCode.toLong()
+        }
+        if (candidateCode <= installedCode) {
+            throw UpdateException("version", "Este APK não é mais novo que a versão instalada.")
+        }
+
+        val signers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            candidate.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            candidate.signatures
+        }
+        if (signers.isNullOrEmpty() || signers.size != 1) {
+            throw UpdateException("signature", "A assinatura do APK não corresponde ao app.")
+        }
+        val trusted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageManager.hasSigningCertificate(
+                packageName,
+                signers.single().toByteArray(),
+                PackageManager.CERT_INPUT_RAW_X509,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            installed.signatures?.singleOrNull()?.toByteArray()?.contentEquals(
+                signers.single().toByteArray(),
+            ) == true
+        }
+        if (!trusted) throw UpdateException("signature", "A assinatura do APK não corresponde ao app.")
+    }
+
+    private fun askToInstall(file: File) {
+        val result = pendingInstaller ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallFile = file
+            try {
+                startActivityForResult(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+                    ALLOW_INSTALLS,
+                )
+            } catch (_: Exception) {
+                pendingInstaller = null
+                pendingInstallFile = null
+                file.delete()
+                result.error("permission", "Abra as configurações do Android para permitir atualizações pelo app.", null)
+            }
+            return
+        }
+        launchInstaller(file)
+    }
+
+    private fun launchInstaller(file: File) {
+        val result = pendingInstaller ?: return
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+            val installer = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, APK_MIME)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installer)
+            pendingInstaller = null
+            pendingInstallFile = null
+            result.success(null)
+        } catch (_: Exception) {
+            pendingInstaller = null
+            pendingInstallFile = null
+            file.delete()
+            result.error("installer", "O Android não conseguiu abrir o instalador do APK.", null)
+        }
+    }
+
+    private fun compareVersions(first: List<Int>, second: List<Int>): Int {
+        for (index in 0 until maxOf(first.size, second.size)) {
+            val comparison = (first.getOrElse(index) { 0 }).compareTo(second.getOrElse(index) { 0 })
+            if (comparison != 0) return comparison
+        }
+        return 0
+    }
+
+    private fun parseVersion(source: String): List<Int> =
+        source.substringBefore('-').substringBefore('+').split('.')
+            .map { it.toIntOrNull() ?: 0 }
+
+    private fun request(url: URL, allowedHosts: Set<String>): ByteArray {
+        val connection = openHttps(url, allowedHosts)
+        try {
+            if (connection.responseCode == 403 || connection.responseCode == 429) {
+                throw UpdateException("rate_limit", "O GitHub limitou consultas temporariamente. Tente mais tarde.")
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                throw UpdateException("release", "O GitHub não retornou uma release disponível.")
+            }
+            return connection.inputStream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (output.size() + count > MAX_RESPONSE_SIZE) {
+                        throw UpdateException("response", "A resposta da release é muito grande.")
+                    }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openHttps(initial: URL, allowedHosts: Set<String>): HttpURLConnection {
+        var url = initial
+        repeat(MAX_REDIRECTS + 1) { redirect ->
+            val allowed = allowedHosts.any { url.host.equals(it, ignoreCase = true) } ||
+                (redirect > 0 && RELEASE_ASSET_HOSTS.any {
+                    url.host.equals(it, ignoreCase = true) || url.host.endsWith(".$it", ignoreCase = true)
+                })
+            if (url.protocol != "https" || !allowed) {
+                throw UpdateException("origin", "O servidor de download não é confiável.")
+            }
+            val connection = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = NETWORK_TIMEOUT
+                readTimeout = NETWORK_TIMEOUT
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            }
+            val status = connection.responseCode
+            if (status in 300..399) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location == null || redirect == MAX_REDIRECTS) {
+                    throw UpdateException("redirect", "O download do APK foi redirecionado de forma inválida.")
+                }
+                url = URL(url, location)
+            } else {
+                if (status !in 200..299) {
+                    connection.disconnect()
+                    if (status == 403 || status == 429) {
+                        throw UpdateException("rate_limit", "O GitHub limitou o download temporariamente.")
+                    }
+                    throw UpdateException("download", "O servidor não disponibilizou o APK.")
+                }
+                return connection
+            }
+        }
+        throw UpdateException("redirect", "O download do APK foi redirecionado de forma inválida.")
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private class UpdateException(val code: String, override val message: String) : Exception(message)
+
     companion object {
+        private const val UPDATES_CHANNEL = "gastos/updates"
+        private const val UPDATE_PROGRESS = "gastos/updates/progress"
         private const val PICK_WORKBOOK = 31
-        private const val MAX_FILE_SIZE = 10 * 1024 * 1024
+        private const val ALLOW_INSTALLS = 32
+        private const val MAX_WORKBOOK_SIZE = 10 * 1024 * 1024
+        private const val MAX_APK_SIZE = 200L * 1024 * 1024
+        private const val MAX_RESPONSE_SIZE = 2 * 1024 * 1024
+        private const val MAX_REDIRECTS = 4
+        private const val NETWORK_TIMEOUT = 20_000
+        private const val GITHUB_HOST = "github.com"
+        private const val API_HOST = "api.github.com"
+        private const val REPOSITORY = "marian4cost/gest-o-gastos"
+        private const val APK_NAME = "gestao-gastos-android.apk"
+        private const val APK_MIME = "application/vnd.android.package-archive"
+        private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        private const val RELEASES_API = "https://api.github.com/repos/$REPOSITORY/releases"
+        private const val LATEST_RELEASE_API = "$RELEASES_API/latest"
+        private const val USER_AGENT = "GestaoDeGastos-Android"
+        private val VERSION_TAG = Regex("""^v\d+\.\d+\.\d+$""")
+        private val SHA256 = Regex("""^[a-fA-F0-9]{64}$""")
+        private val RELEASE_ASSET_HOSTS = setOf("githubusercontent.com")
     }
 }
