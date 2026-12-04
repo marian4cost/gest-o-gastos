@@ -1,13 +1,77 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gestao_gastos/finance.dart';
 import 'package:gestao_gastos/import_plan.dart';
+import 'package:gestao_gastos/main.dart';
 import 'package:gestao_gastos/sheet_reader.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 void main() {
+  testWidgets('opens the native XLSX result in a preview before saving', (
+    tester,
+  ) async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    final prefs = SharedPreferencesAsync();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const picker = MethodChannel('gastos/documentos');
+    const updater = MethodChannel('gastos/updates');
+    messenger.setMockMethodCallHandler(updater, (_) async => null);
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      expect(call.method, 'openWorkbook');
+      return _workbook();
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(picker, null);
+      messenger.setMockMethodCallHandler(updater, null);
+    });
+
+    await tester.pumpWidget(const ExpensesApp());
+    await tester.pumpAndSettle();
+
+    Future<void> openPreview() async {
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('Importar planilha'));
+      });
+      final preview = find.text('Prévia da importação');
+      for (
+        var attempt = 0;
+        attempt < 40 && preview.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(preview, findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
+    await openPreview();
+    expect(await prefs.getString('gastos.ledger.v2'), isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(await prefs.getString('gastos.ledger.v2'), isNull);
+
+    await openPreview();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirmar importação'));
+    await tester.pumpAndSettle();
+    final saved =
+        jsonDecode((await prefs.getString('gastos.ledger.v2'))!) as Map;
+    expect(saved['purchases'], hasLength(1));
+    expect(saved['payments'], hasLength(1));
+  });
+
   test(
     'reads, previews, imports and reconciles a workbook without duplicates',
     () {
