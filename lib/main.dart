@@ -139,6 +139,17 @@ class _LedgerHomeState extends State<LedgerHome> {
       );
       if (selected == null || !mounted) return;
       await _save(plan.apply(selected));
+      final importedMonths = [
+        for (final item in plan.items)
+          if (selected.contains(item.id) && item.record?['date'] is String)
+            monthOf(item.record!['date']),
+      ]..sort();
+      if (mounted && importedMonths.isNotEmpty) {
+        setState(() {
+          _month = importedMonths.last;
+          _page = 0;
+        });
+      }
       _notice('Importação confirmada. Confira os lançamentos e as faturas.');
     } on PlatformException catch (error) {
       _notice(error.message ?? 'O arquivo não pôde ser aberto.');

@@ -29,4 +29,4 @@ flutter test
 flutter run -d <dispositivo>
 ```
 
-Para verificar o Android conectado, use `adb devices -l`. A versão web anterior continua disponível no histórico do Git.
+Para verificar o Android conectado, use `adb devices -l`. O código da versão web anterior foi preservado para quem já tem registros salvos no navegador.
