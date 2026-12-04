@@ -64,7 +64,7 @@ class LocalBackup {
     final cards = (result['cards'] as List).cast<Map<String, dynamic>>();
     final cardIds = cards.map((card) => card['id'] as String).toSet();
     for (final card in cards) {
-      _positiveInteger(card['limit'], 'limite do cartão');
+      _nonNegativeInteger(card['limit'], 'limite do cartão');
       _optionalDay(card['closingDay'], 'fechamento');
       _optionalDay(card['dueDay'], 'vencimento');
       if (card['name'] is! String || (card['name'] as String).trim().isEmpty) {
@@ -119,6 +119,14 @@ class LocalBackup {
   static void _positiveInteger(Object? value, String field) {
     if (value is! int || value <= 0) {
       throw FormatException('O campo "$field" deve ser um inteiro positivo.');
+    }
+  }
+
+  static void _nonNegativeInteger(Object? value, String field) {
+    if (value is! int || value < 0) {
+      throw FormatException(
+        'O campo "$field" deve ser um inteiro não negativo.',
+      );
     }
   }
 
