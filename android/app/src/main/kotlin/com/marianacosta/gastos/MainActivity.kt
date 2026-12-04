@@ -22,6 +22,7 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+    private val localBackup by lazy { LocalBackup(this) }
     private var pendingPicker: MethodChannel.Result? = null
     private var pendingInstaller: MethodChannel.Result? = null
     private var pendingInstallFile: File? = null
@@ -30,6 +31,10 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        localBackup.register(flutterEngine.dartExecutor.binaryMessenger)
+        if (packageName == OFFICIAL_PACKAGE) {
+            UpdateNotifications(this).register(flutterEngine.dartExecutor.binaryMessenger)
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gastos/documentos")
             .setMethodCallHandler { call, result ->
@@ -42,6 +47,7 @@ class MainActivity : FlutterActivity() {
                     val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = XLSX_MIME
+                        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                     }
                     try {
                         startActivityForResult(chooser, PICK_WORKBOOK)
@@ -115,6 +121,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (localBackup.onActivityResult(requestCode, resultCode, data)) return
 
         when (requestCode) {
             PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)
@@ -173,6 +180,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun latestUpdate(): Map<String, Any>? {
+        if (packageName != OFFICIAL_PACKAGE) return null
         val response = request(URL(LATEST_RELEASE_API), setOf(API_HOST))
         val json = JSONObject(response.toString(Charsets.UTF_8))
         if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
@@ -182,7 +190,8 @@ class MainActivity : FlutterActivity() {
         }
         val latest = parseVersion(tag.removePrefix("v"))
         val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
-        if (compareVersions(latest, parseVersion(currentVersion)) <= 0) return null
+        val comparison = compareVersions(latest, parseVersion(currentVersion))
+        if (comparison < 0 || (comparison == 0 && !currentVersion.contains('-'))) return null
 
         val releaseUrl = URI(json.optString("html_url"))
         if (releaseUrl.scheme != "https" || releaseUrl.host != GITHUB_HOST ||
@@ -496,6 +505,7 @@ class MainActivity : FlutterActivity() {
         private const val API_HOST = "api.github.com"
         private const val REPOSITORY = "marian4cost/gest-o-gastos"
         private const val APK_NAME = "gestao-gastos-android.apk"
+        private const val OFFICIAL_PACKAGE = "com.marianacosta.gastos.app"
         private const val APK_MIME = "application/vnd.android.package-archive"
         private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         private const val RELEASES_API = "https://api.github.com/repos/$REPOSITORY/releases"

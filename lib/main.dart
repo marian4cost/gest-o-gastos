@@ -9,8 +9,11 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_update.dart';
+import 'charts.dart';
 import 'finance.dart';
 import 'import_plan.dart';
+import 'local_backup.dart';
 import 'sheet_reader.dart';
 
 typedef Record = Map<String, dynamic>;
@@ -66,8 +69,11 @@ class LedgerHome extends StatefulWidget {
   State<LedgerHome> createState() => _LedgerHomeState();
 }
 
-class _LedgerHomeState extends State<LedgerHome> {
+enum _MenuAction { checkUpdate, enableNotices, exportBackup, restoreBackup }
+
+class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   static const _file = MethodChannel('gastos/documentos');
+  static const _notices = MethodChannel('gastos/avisos');
   static const _key = 'gastos.ledger.v2';
   final _prefs = SharedPreferencesAsync();
   Record _ledger = emptyLedger();
@@ -76,11 +82,29 @@ class _LedgerHomeState extends State<LedgerHome> {
   bool _loading = true;
   bool _storageError = false;
   bool _busy = false;
+  bool _checkingUpdates = false;
+  bool _installingUpdate = false;
+  double? _downloadProgress;
+  DateTime? _lastUpdateCheck;
+  AppUpdate? _availableUpdate;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_load());
+    unawaited(_checkUpdates());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_checkUpdates());
   }
 
   Future<void> _load() async {
@@ -116,6 +140,134 @@ class _LedgerHomeState extends State<LedgerHome> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _checkUpdates({bool manual = false}) async {
+    if (_checkingUpdates || _installingUpdate) return;
+    final now = DateTime.now();
+    final last = _lastUpdateCheck;
+    if (!manual &&
+        last != null &&
+        now.difference(last) < const Duration(hours: 1)) {
+      return;
+    }
+    _checkingUpdates = true;
+    _lastUpdateCheck = now;
+    try {
+      final release = await AppUpdates.check();
+      if (!mounted) return;
+      setState(() => _availableUpdate = release);
+      if (manual && release == null) {
+        _notice('Você já está na versão mais recente.');
+      }
+    } on FormatException catch (error) {
+      if (manual) _notice(error.message);
+    } catch (_) {
+      if (manual) _notice('Não foi possível consultar as versões do GitHub.');
+    } finally {
+      _checkingUpdates = false;
+    }
+  }
+
+  Future<void> _installUpdate() async {
+    final release = _availableUpdate;
+    if (release == null || _installingUpdate) return;
+    setState(() {
+      _installingUpdate = true;
+      _downloadProgress = null;
+    });
+    try {
+      await AppUpdates.install(
+        release,
+        onProgress: (value) {
+          if (mounted) setState(() => _downloadProgress = value);
+        },
+      );
+      _notice('Confirme a atualização no instalador do Android.');
+    } on PlatformException catch (error) {
+      _notice(
+        error.message ?? 'Não foi possível abrir o instalador do Android.',
+      );
+    } on FormatException catch (error) {
+      _notice(error.message);
+    } catch (_) {
+      _notice('Não foi possível baixar a atualização.');
+    } finally {
+      if (mounted) setState(() => _installingUpdate = false);
+    }
+  }
+
+  Future<void> _handleMenu(_MenuAction action) async {
+    switch (action) {
+      case _MenuAction.checkUpdate:
+        return _checkUpdates(manual: true);
+      case _MenuAction.enableNotices:
+        try {
+          await _notices.invokeMethod<void>('enable');
+          _notice('Verificações de atualização agendadas pelo Android.');
+        } on PlatformException catch (error) {
+          _notice(error.message ?? 'Não foi possível ativar os avisos.');
+        } on MissingPluginException {
+          _notice(
+            'Os avisos de atualização ficam disponíveis na instalação oficial.',
+          );
+        }
+      case _MenuAction.exportBackup:
+      case _MenuAction.restoreBackup:
+        return _backup(restore: action == _MenuAction.restoreBackup);
+    }
+  }
+
+  Future<void> _backup({required bool restore}) async {
+    if (_busy || _loading || (restore == false && _storageError)) return;
+    setState(() => _busy = true);
+    try {
+      if (!restore) {
+        if (await LocalBackup.exportLedger(_ledger)) {
+          _notice('Cópia local salva.');
+        }
+        return;
+      }
+      final restored = await LocalBackup.importLedger();
+      if (restored == null || !mounted) return;
+      final entries = records(restored, 'entries').length;
+      final cards = records(restored, 'cards').length;
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Restaurar a cópia local?'),
+          content: Text(
+            'A cópia contém $entries lançamento(s) e $cards cartão(ões), além das compras e pagamentos vinculados. Ela substituirá os registros atuais neste aparelho.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Restaurar'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+      await _prefs.setString(_key, jsonEncode(restored));
+      if (!mounted) return;
+      setState(() {
+        _ledger = restored;
+        _storageError = false;
+      });
+      _notice('Cópia local restaurada.');
+    } on FormatException catch (error) {
+      _notice(error.message);
+    } on PlatformException catch (error) {
+      _notice(error.message ?? 'Não foi possível acessar a cópia local.');
+    } catch (_) {
+      _notice('A cópia local não pôde ser processada.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -280,6 +432,11 @@ class _LedgerHomeState extends State<LedgerHome> {
         _stat('Receitas do mês', summary.income),
         _stat('Despesas do mês', summary.expenses),
       ]),
+      IncomeExpenseChart(
+        state: _ledger,
+        month: _month,
+        onMonthSelected: (month) => setState(() => _month = month),
+      ),
       _section('Fluxo de caixa', [
         _stat('Entradas recebidas', summary.cashIn),
         _stat('Saídas pagas', summary.cashOut, 'Inclui pagamentos de fatura'),
@@ -304,7 +461,17 @@ class _LedgerHomeState extends State<LedgerHome> {
       _section('Despesas por categoria', [
         if (categories.isEmpty)
           const ListTile(title: Text('Sem despesas neste mês.')),
-        for (final category in categories) _stat(category.key, category.value),
+        for (final category in categories)
+          ListTile(
+            title: Text(category.key),
+            subtitle: LinearProgressIndicator(
+              value: summary.expenses > 0
+                  ? (category.value / summary.expenses).clamp(0.0, 1.0)
+                  : 0,
+              semanticsLabel: 'Proporção dos gastos do mês',
+            ),
+            trailing: Text(brl(category.value)),
+          ),
       ]),
     ];
   }
@@ -549,6 +716,30 @@ class _LedgerHomeState extends State<LedgerHome> {
             tooltip: 'Importar planilha',
             icon: const Icon(Icons.upload_file),
           ),
+          PopupMenuButton<_MenuAction>(
+            tooltip: 'Configurações',
+            onSelected: (action) => unawaited(_handleMenu(action)),
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: _MenuAction.checkUpdate,
+                child: Text('Verificar atualização'),
+              ),
+              const PopupMenuItem(
+                value: _MenuAction.enableNotices,
+                child: Text('Ativar avisos de atualização'),
+              ),
+              PopupMenuItem(
+                value: _MenuAction.exportBackup,
+                enabled: !_busy && !_loading && !_storageError,
+                child: const Text('Exportar cópia local'),
+              ),
+              PopupMenuItem(
+                value: _MenuAction.restoreBackup,
+                enabled: !_busy && !_loading,
+                child: const Text('Restaurar cópia local'),
+              ),
+            ],
+          ),
         ],
       ),
       body: _loading
@@ -558,6 +749,25 @@ class _LedgerHomeState extends State<LedgerHome> {
           : Column(
               children: [
                 if (_busy) const LinearProgressIndicator(),
+                if (_availableUpdate case final update?)
+                  ListTile(
+                    leading: const Icon(Icons.system_update),
+                    title: Text(
+                      _installingUpdate
+                          ? 'Baixando atualização…'
+                          : 'Versão ${update.version} disponível',
+                    ),
+                    subtitle: _installingUpdate
+                        ? LinearProgressIndicator(
+                            value: _downloadProgress,
+                            semanticsLabel: 'Download da atualização',
+                          )
+                        : null,
+                    trailing: TextButton(
+                      onPressed: _installingUpdate ? null : _installUpdate,
+                      child: const Text('Atualizar'),
+                    ),
+                  ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
