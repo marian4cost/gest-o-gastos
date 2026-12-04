@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -38,23 +39,10 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gastos/documentos")
             .setMethodCallHandler { call, result ->
-                if (call.method != "openWorkbook") {
-                    result.notImplemented()
-                } else if (pendingPicker != null) {
-                    result.error("busy", "Já há um arquivo em seleção.", null)
-                } else {
-                    pendingPicker = result
-                    val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = XLSX_MIME
-                        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                    }
-                    try {
-                        startActivityForResult(chooser, PICK_WORKBOOK)
-                    } catch (_: Exception) {
-                        pendingPicker = null
-                        result.error("picker", "O seletor de documentos não pôde ser aberto.", null)
-                    }
+                when (call.method) {
+                    "openWorkbook" -> openDocumentPicker(result, PICK_WORKBOOK, XLSX_MIME)
+                    "openStatement" -> openDocumentPicker(result, PICK_STATEMENT, "*/*")
+                    else -> result.notImplemented()
                 }
             }
 
@@ -119,12 +107,34 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun openDocumentPicker(result: MethodChannel.Result, requestCode: Int, mimeType: String) {
+        if (pendingPicker != null) {
+            result.error("busy", "Já há um arquivo em seleção.", null)
+            return
+        }
+        pendingPicker = result
+        val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mimeType
+            // */* deixa visíveis documentos com MIME genérico; a extensão do extrato
+            // será validada após a pessoa escolher o arquivo.
+            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        }
+        try {
+            startActivityForResult(chooser, requestCode)
+        } catch (_: Exception) {
+            pendingPicker = null
+            result.error("seletor", "O seletor de documentos não pôde ser aberto.", null)
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (localBackup.onActivityResult(requestCode, resultCode, data)) return
 
         when (requestCode) {
             PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)
+            PICK_STATEMENT -> readSelectedStatement(resultCode, data)
             ALLOW_INSTALLS -> {
                 val result = pendingInstaller ?: return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
@@ -155,17 +165,7 @@ class MainActivity : FlutterActivity() {
         }
         executor.execute {
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { stream ->
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val count = stream.read(buffer)
-                        if (count == -1) break
-                        check(output.size() + count <= MAX_WORKBOOK_SIZE)
-                        output.write(buffer, 0, count)
-                    }
-                    output.toByteArray()
-                } ?: error("Documento indisponível")
+                val bytes = readDocumentBytes(uri)
                 runOnUiThread {
                     pendingPicker = null
                     result.success(bytes)
@@ -177,6 +177,74 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun readSelectedStatement(resultCode: Int, data: Intent?) {
+        val result = pendingPicker ?: return
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            pendingPicker = null
+            result.success(null)
+            return
+        }
+        executor.execute {
+            try {
+                val name = documentName(uri)
+                if (!STATEMENT_EXTENSION.matches(name)) {
+                    throw StatementException("formato", "Selecione um extrato com extensão .OFX ou .CSV.")
+                }
+                val bytes = readDocumentBytes(uri)
+                runOnUiThread {
+                    pendingPicker = null
+                    result.success(mapOf("name" to name, "bytes" to bytes))
+                }
+            } catch (error: StatementException) {
+                runOnUiThread {
+                    pendingPicker = null
+                    result.error(error.code, error.message, null)
+                }
+            } catch (error: DocumentTooLargeException) {
+                runOnUiThread {
+                    pendingPicker = null
+                    result.error("tamanho", error.message, null)
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    pendingPicker = null
+                    result.error("leitura", "Não foi possível ler o extrato selecionado.", null)
+                }
+            }
+        }
+    }
+
+    private fun readDocumentBytes(uri: Uri): ByteArray =
+        contentResolver.openInputStream(uri)?.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > MAX_WORKBOOK_SIZE) {
+                    throw DocumentTooLargeException("O arquivo deve ter até 10 MB.")
+                }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } ?: throw IllegalStateException("Documento indisponível")
+
+    private fun documentName(uri: Uri): String {
+        val displayName = contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+        return displayName?.takeIf { it.isNotBlank() }
+            ?: Uri.decode(uri.lastPathSegment.orEmpty().substringAfterLast('/').substringAfterLast(':'))
     }
 
     private fun latestUpdate(): Map<String, Any>? {
@@ -490,12 +558,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private class UpdateException(val code: String, override val message: String) : Exception(message)
+    private class StatementException(val code: String, override val message: String) : Exception(message)
+    private class DocumentTooLargeException(override val message: String) : Exception(message)
 
     companion object {
         private const val UPDATES_CHANNEL = "gastos/updates"
         private const val UPDATE_PROGRESS = "gastos/updates/progress"
         private const val PICK_WORKBOOK = 31
         private const val ALLOW_INSTALLS = 32
+        private const val PICK_STATEMENT = 33
         private const val MAX_WORKBOOK_SIZE = 10 * 1024 * 1024
         private const val MAX_APK_SIZE = 200L * 1024 * 1024
         private const val MAX_RESPONSE_SIZE = 2 * 1024 * 1024
@@ -513,6 +584,7 @@ class MainActivity : FlutterActivity() {
         private const val USER_AGENT = "GestaoDeGastos-Android"
         private val VERSION_TAG = Regex("""^v\d+\.\d+\.\d+$""")
         private val SHA256 = Regex("""^[a-fA-F0-9]{64}$""")
+        private val STATEMENT_EXTENSION = Regex("""(?i)^.+\.(ofx|csv)$""")
         private val RELEASE_ASSET_HOSTS = setOf("githubusercontent.com")
     }
 }
