@@ -7,6 +7,7 @@ const storageKey = 'gest-o-gastos-v1';
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const monthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayFormat = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC' });
+const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 });
 const titles = { visao: 'Visão mensal', lancamentos: 'Lançamentos', cartoes: 'Cartões e faturas' };
 const defaultCategories = ['Moradia', 'Alimentação', 'Transporte', 'Lazer', 'Saúde', 'Educação', 'Aporte Ordinário / Investimentos', 'Outros'];
 const monthInput = document.querySelector('#month');
@@ -93,6 +94,7 @@ function overview(bills) {
   const categories = Object.entries(summary.categories).sort((a, b) => b[1] - a[1]);
   const current = bills.filter(bill => bill.month === month);
   const open = current.reduce((sum, bill) => sum + bill.remaining, 0);
+  const billed = current.reduce((sum, bill) => sum + bill.total, 0);
   const overdue = bills.filter(bill => bill.month < month && bill.due < today() && bill.remaining > 0);
   return `<section aria-label="Orçamento do mês">
       <div class="metrics">${metric('Saldo do mês', summary.income - summary.expenses)}
@@ -104,6 +106,7 @@ function overview(bills) {
       ${line('Movimento líquido', 'Entradas recebidas menos saídas pagas', summary.cashIn - summary.cashOut)}</section>
       <section class="panel"><h2>Cartão de crédito</h2>
       ${line('A pagar no mês', 'Saldo das faturas com vencimento no mês selecionado', open)}
+      ${summary.income > 0 ? `<div class="row"><div><b>Comprometimento da receita</b><small>Total das faturas do mês em relação às receitas do mês</small></div><strong>${percent.format(billed / summary.income)}</strong></div>` : ''}
       ${overdue.length ? line('Em atraso de meses anteriores', 'Faturas de meses anteriores ainda em aberto', overdue.reduce((sum, bill) => sum + bill.remaining, 0)) : ''}
       <div class="row"><a href="#cartoes">Ver cartões e faturas →</a></div></section>
     </div>
@@ -222,7 +225,8 @@ function entryFields(item) {
     input('Tipo', 'type', item.type, 'text', 'maxlength="70" placeholder="Salário, fixa, variável…"') +
     input('Modo', 'method', item.method, 'text', 'maxlength="70" placeholder="Pix, débito, dinheiro…"') +
     `<div id="party-field">${input('Fonte / pagador', 'party', item.party, 'text', 'maxlength="100"')}</div>
-    <div id="category-field">${categoryField(item.category)}</div>` +
+    <div id="category-field">${categoryField(item.category)}</div>
+    <p id="credit-help" class="wide muted">Registre compras e pagamentos de fatura em Cartões e faturas.</p>` +
     select('Status', 'status', [['settled', 'Recebido ou pago'], ['pending', 'Pendente']], item.status ?? 'settled') +
     `<label class="check"><input type="checkbox" name="recurring" ${item.recurring ? 'checked' : ''}> Repetir mensalmente</label>` +
     (item.id ? `<div class="wide">${button('delete-entry', 'Excluir lançamento', item.id)}</div>` : '');
@@ -259,6 +263,7 @@ function syncEntryFields() {
   const income = form.elements.kind.value === 'income';
   fields.querySelector('#party-field').hidden = !income;
   fields.querySelector('#category-field').hidden = income;
+  fields.querySelector('#credit-help').hidden = income;
   form.elements.category.required = !income;
 }
 
