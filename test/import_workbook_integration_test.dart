@@ -59,7 +59,7 @@ void main() {
 
     await openPreview();
     expect(await prefs.getString('gastos.ledger.v2'), isNull);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(await prefs.getString('gastos.ledger.v2'), isNull);
 
