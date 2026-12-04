@@ -1,6 +1,16 @@
 # Gestão de gastos
 
-App Flutter para Android que reúne receitas, despesas diretas, cartões e faturas. Os dados desta versão ficam no próprio aparelho.
+App Flutter para Android que reúne receitas, despesas diretas, cartões e faturas. Os dados ficam no próprio aparelho.
+
+## Instalar e atualizar
+
+Baixe o APK da [release mais recente](https://github.com/marian4cost/gest-o-gastos/releases/latest) e confirme a instalação no Android. Dentro do app, a opção **Verificar atualização** consulta o GitHub. Quando houver uma versão mais recente, toque em **Atualizar** e confirme no instalador do Android. A opção **Ativar avisos de atualização** permite receber notificações quando o Android executar a consulta periódica e as notificações do app estiverem autorizadas.
+
+Uma atualização oficial instala a nova versão sobre a anterior com o mesmo identificador e a mesma assinatura. Ela mantém o armazenamento privado do app. O GitHub fornece as informações da versão e o APK. Receitas, gastos, cartão e faturas não são enviados ao GitHub ou a um servidor de dados.
+
+Use **Exportar cópia local** e **Restaurar cópia local** nas configurações se precisar levar os registros da prévia para a instalação oficial ou guardar uma cópia fora do app. O arquivo JSON deve ficar no armazenamento do aparelho e contém os seus dados financeiros. A restauração pede confirmação antes de substituir os registros atuais.
+
+A instalação oficial usa o identificador `com.marianacosta.gastos.app` e pode ser instalada ao lado da prévia de desenvolvimento. Se a sua prévia ainda não tiver a opção de cópia, atualize a prévia com uma compilação de migração usando o identificador antigo e a mesma chave de depuração original.
 
 ## Importar planilha
 
@@ -13,7 +23,7 @@ A importação lê as abas de meses e a área de cartões. Abas de modelo, inves
 
 ## Acompanhar gastos
 
-- **Resumo** apresenta orçamento, caixa e categorias do mês.
+- **Resumo** apresenta orçamento, caixa, participação das categorias nos gastos e um gráfico de receitas e despesas dos últimos seis meses. Toque em um mês no gráfico para consultar o detalhe.
 - **Lançamentos** reúne receitas e despesas diretas, inclusive recorrências com baixa por ocorrência.
 - **Cartões** reúne compras parceladas, próxima fatura, saldo em aberto e pagamentos parciais.
 - **Análise** mostra maiores categorias, variações mensais quando há base para comparar, cobranças repetidas e compromissos futuros. A classificação local usa regras para descrições reconhecidas.
@@ -30,3 +40,9 @@ flutter run -d <dispositivo>
 ```
 
 Para verificar o Android conectado, use `adb devices -l`. O código da versão web anterior foi preservado para quem já tem registros salvos no navegador.
+
+## Gerar uma release Android
+
+No desenvolvimento local, mantenha `android/key.properties` e o keystore correspondente fora do Git e com acesso restrito. As propriedades esperadas são `storeFile` (caminho relativo à pasta `android`), `storePassword`, `keyAlias` e `keyPassword`. Use a mesma chave de assinatura em cada versão oficial e faça uma cópia de segurança dela em armazenamento local protegido.
+
+Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com `flutter build apk --release` e publique o binário como `gestao-gastos-android.apk` em uma release estável do GitHub. A tag deve seguir `vMAIOR.MENOR.CORREÇÃO`. O atualizador valida o SHA-256 publicado para o arquivo e valida o identificador, a assinatura e o código da versão do APK antes de abrir o instalador do Android.
