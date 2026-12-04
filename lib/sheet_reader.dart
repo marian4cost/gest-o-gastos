@@ -294,11 +294,12 @@ List<SheetRow> _monthlyRows(String name, List<List<_Cell>> rows) {
         if (amount.isEmpty) 'amount',
       ];
       final type = _normal(values['type'] ?? '');
-      final kind =
-          section == 'income' ||
-              type.contains('receita') ||
-              type.contains('entrada') ||
-              type.contains('renda')
+      final kind = section.isNotEmpty
+          ? section
+          : columns.containsKey('party') ||
+                type.contains('receita') ||
+                type.contains('entrada') ||
+                type.contains('renda')
           ? 'income'
           : 'expense';
       result.add(
@@ -307,7 +308,9 @@ List<SheetRow> _monthlyRows(String name, List<List<_Cell>> rows) {
           'date': date,
           'description': description,
           'amount': amount,
-          'status': _status(values['status'] ?? ''),
+          'status': kind == 'expense' && !columns.containsKey('status')
+              ? 'settled'
+              : _status(values['status'] ?? ''),
           'recurring': _recurring(values['recurring'] ?? ''),
           if (missing.isNotEmpty) 'incomplete': 'true',
           if (missing.isNotEmpty) 'missing': missing.join(','),
