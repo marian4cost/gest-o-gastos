@@ -1,0 +1,1153 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'finance.dart';
+import 'import_plan.dart';
+import 'sheet_reader.dart';
+
+typedef Record = Map<String, dynamic>;
+final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
+String brl(int cents) => _currency.format(cents / 100);
+String iso(DateTime value) => DateFormat('yyyy-MM-dd').format(value);
+String dateLabel(String value) =>
+    DateFormat('dd/MM/yyyy').format(DateTime.parse(value));
+String monthLabel(String value) =>
+    DateFormat.yMMMM('pt_BR').format(DateTime.parse('$value-01'));
+String moneyInput(Object? amount) =>
+    amount is int ? (amount / 100).toStringAsFixed(2).replaceAll('.', ',') : '';
+String newId() => List.generate(
+  16,
+  (_) => Random.secure().nextInt(256),
+).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+
+Record emptyLedger() => {
+  'entries': [],
+  'cards': [],
+  'purchases': [],
+  'payments': [],
+};
+List<Record> records(Record ledger, String key) =>
+    (ledger[key] as List).cast<Record>();
+
+void main() => runApp(const ExpensesApp());
+
+class ExpensesApp extends StatelessWidget {
+  const ExpensesApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Gestão de gastos',
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('pt', 'BR'),
+      supportedLocales: const [Locale('pt', 'BR')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff285747)),
+        scaffoldBackgroundColor: const Color(0xfff4f6ef),
+        useMaterial3: true,
+      ),
+      home: const LedgerHome(),
+    );
+  }
+}
+
+class LedgerHome extends StatefulWidget {
+  const LedgerHome({super.key});
+  @override
+  State<LedgerHome> createState() => _LedgerHomeState();
+}
+
+class _LedgerHomeState extends State<LedgerHome> {
+  static const _file = MethodChannel('gastos/documentos');
+  static const _key = 'gastos.ledger.v2';
+  final _prefs = SharedPreferencesAsync();
+  Record _ledger = emptyLedger();
+  String _month = monthOf(iso(DateTime.now()));
+  int _page = 0;
+  bool _loading = true;
+  bool _storageError = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final saved = await _prefs.getString(_key);
+      final decoded = saved == null
+          ? emptyLedger()
+          : jsonDecode(saved) as Record;
+      for (final key in emptyLedger().keys) {
+        if (!records(decoded, key).every((record) => record['id'] is String)) {
+          throw const FormatException('Registro sem identificador.');
+        }
+      }
+      if (mounted) setState(() => _ledger = decoded);
+    } catch (_) {
+      if (mounted) setState(() => _storageError = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _save(Record next) async {
+    if (_storageError) {
+      throw const FormatException('Os dados salvos estão indisponíveis.');
+    }
+    await _prefs.setString(_key, jsonEncode(next));
+    if (mounted) setState(() => _ledger = next);
+  }
+
+  Record _copy() => jsonDecode(jsonEncode(_ledger)) as Record;
+  void _notice(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _import() async {
+    setState(() => _busy = true);
+    try {
+      final bytes = await _file.invokeMethod<Uint8List>('openWorkbook');
+      if (bytes == null || !mounted) return;
+      final rows = await Isolate.run(() => readWorkbook(bytes));
+      if (!mounted) return;
+      final plan = planImport(rows, _ledger);
+      if (plan.items.isEmpty) {
+        _notice(
+          'Nenhuma linha de receitas, despesas ou cartão foi encontrada.',
+        );
+        return;
+      }
+      if (!mounted) return;
+      final selected = await Navigator.of(context).push<Set<String>>(
+        MaterialPageRoute(builder: (_) => ImportReview(plan: plan)),
+      );
+      if (selected == null || !mounted) return;
+      await _save(plan.apply(selected));
+      _notice('Importação confirmada. Confira os lançamentos e as faturas.');
+    } on PlatformException catch (error) {
+      _notice(error.message ?? 'O arquivo não pôde ser aberto.');
+    } on FormatException catch (error) {
+      _notice(error.message);
+    } catch (_) {
+      _notice(
+        'Não foi possível importar. Os registros existentes foram preservados.',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _edit(String key, [Record? item, FinanceStatement? bill]) async {
+    final result = await Navigator.of(context).push<Record>(
+      MaterialPageRoute(
+        builder: (_) => RecordEditor(
+          collection: key,
+          item: item,
+          cards: records(_ledger, 'cards'),
+          reference: _month,
+          bill: bill,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final next = _copy();
+    final list = records(next, key);
+    if (result['delete'] == true) {
+      if (key == 'cards' &&
+          (records(next, 'purchases').any((p) => p['cardId'] == result['id']) ||
+              records(
+                next,
+                'payments',
+              ).any((p) => p['cardId'] == result['id']))) {
+        _notice('Este cartão tem compras ou pagamentos vinculados.');
+        return;
+      }
+      list.removeWhere((row) => row['id'] == result['id']);
+    } else {
+      final index = list.indexWhere((row) => row['id'] == result['id']);
+      if (index < 0) {
+        list.add(result);
+      } else {
+        list[index] = result;
+      }
+    }
+    if (statements(next).any((bill) => bill.paid > bill.total)) {
+      _notice('Esta alteração deixaria um pagamento acima do total da fatura.');
+      return;
+    }
+    try {
+      await _save(next);
+      if (mounted && result['delete'] != true && item == null) {
+        setState(() {
+          if (key == 'entries') _month = monthOf(result['date']);
+          if (key == 'purchases') _month = result['firstMonth'] as String;
+          if (key != 'payments') _page = key == 'entries' ? 1 : 2;
+        });
+      }
+    } catch (_) {
+      _notice('Não foi possível salvar a alteração.');
+    }
+  }
+
+  Future<void> _toggleEntry(Record occurrence) async {
+    final next = _copy();
+    final source = records(
+      next,
+      'entries',
+    ).firstWhere((e) => e['id'] == occurrence['sourceId']);
+    final status = occurrence['status'] == 'settled' ? 'pending' : 'settled';
+    if (_month == monthOf(source['date'])) {
+      source['status'] = status;
+    } else {
+      final overrides = Map<String, dynamic>.from(
+        (source['overrides'] as Map?) ?? {},
+      );
+      overrides[_month] = {'status': status};
+      source['overrides'] = overrides;
+    }
+    try {
+      await _save(next);
+    } catch (_) {
+      _notice('Não foi possível atualizar o status.');
+    }
+  }
+
+  Widget _stat(String title, int cents, [String? detail]) => ListTile(
+    title: Text(title),
+    subtitle: detail == null ? null : Text(detail),
+    trailing: Text(
+      brl(cents),
+      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+    ),
+  );
+
+  Widget _section(String title, List<Widget> children) => Card(
+    clipBehavior: Clip.antiAlias,
+    margin: const EdgeInsets.only(bottom: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+        ),
+        ...children,
+        const SizedBox(height: 6),
+      ],
+    ),
+  );
+
+  List<Widget> _overview() {
+    final summary = monthSummary(_ledger, _month);
+    final monthlyBills = statements(_ledger).where((b) => b.month == _month);
+    final totalBills = monthlyBills.fold<int>(0, (sum, b) => sum + b.total);
+    final remainingBills = monthlyBills.fold<int>(
+      0,
+      (sum, b) => sum + b.remaining,
+    );
+    final categories = summary.categories.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return [
+      _section('Orçamento do mês', [
+        _stat('Saldo do mês', summary.income - summary.expenses),
+        _stat('Receitas do mês', summary.income),
+        _stat('Despesas do mês', summary.expenses),
+      ]),
+      _section('Fluxo de caixa', [
+        _stat('Entradas recebidas', summary.cashIn),
+        _stat('Saídas pagas', summary.cashOut, 'Inclui pagamentos de fatura'),
+        _stat('Movimento líquido', summary.cashIn - summary.cashOut),
+      ]),
+      _section('Cartão de crédito', [
+        _stat(
+          'A pagar no mês',
+          remainingBills,
+          'Pelo mês de vencimento da fatura',
+        ),
+        if (summary.income > 0)
+          ListTile(
+            title: const Text('Comprometimento da receita'),
+            trailing: Text(
+              NumberFormat.percentPattern(
+                'pt_BR',
+              ).format(totalBills / summary.income),
+            ),
+          ),
+      ]),
+      _section('Despesas por categoria', [
+        if (categories.isEmpty)
+          const ListTile(title: Text('Sem despesas neste mês.')),
+        for (final category in categories) _stat(category.key, category.value),
+      ]),
+    ];
+  }
+
+  List<Widget> _entries() {
+    final items = movements(_ledger, _month)
+      ..sort((a, b) => (b['date'] as String).compareTo(a['date'] as String));
+    return [
+      for (final (kind, heading) in [
+        ('income', 'Receitas'),
+        ('expense', 'Despesas diretas'),
+      ])
+        _section(heading, [
+          if (!items.any((e) => e['kind'] == kind))
+            const ListTile(title: Text('Nenhum lançamento neste mês.')),
+          for (final e in items.where((e) => e['kind'] == kind))
+            ListTile(
+              title: Text(e['description'] as String),
+              subtitle: Text(
+                [
+                  dateLabel(e['date'] as String),
+                  if (e['recurring'] == true) 'Mensal',
+                  if ((e['category'] ?? '') != '') e['category'],
+                  e['status'] == 'settled'
+                      ? (kind == 'income' ? 'Recebido' : 'Pago')
+                      : 'Pendente',
+                ].join(' · '),
+              ),
+              onTap: () => _edit(
+                'entries',
+                records(
+                  _ledger,
+                  'entries',
+                ).firstWhere((r) => r['id'] == e['sourceId']),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(brl(e['amount'] as int)),
+                  IconButton(
+                    tooltip: e['status'] == 'settled'
+                        ? 'Marcar pendente'
+                        : 'Dar baixa neste mês',
+                    icon: Icon(
+                      e['status'] == 'settled'
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                    ),
+                    onPressed: () => _toggleEntry(e),
+                  ),
+                ],
+              ),
+            ),
+        ]),
+    ];
+  }
+
+  Widget _bill(FinanceStatement bill) {
+    final day = iso(DateTime.now());
+    final hasCycle =
+        bill.card['closingDay'] != null && bill.card['dueDay'] != null;
+    final status = bill.remaining == 0
+        ? 'Paga'
+        : hasCycle && bill.due.compareTo(day) < 0
+        ? 'Vencida'
+        : bill.paid > 0
+        ? 'Parcial'
+        : hasCycle && bill.closing.compareTo(day) <= 0
+        ? 'Fechada'
+        : hasCycle
+        ? 'Aberta'
+        : 'Ciclo a configurar';
+    return _section('${bill.card['name']} · ${monthLabel(bill.month)}', [
+      _stat(
+        'Falta pagar',
+        bill.remaining,
+        '$status · Total ${brl(bill.total)} · Pago ${brl(bill.paid)}',
+      ),
+      if (hasCycle)
+        ListTile(
+          subtitle: Text(
+            'Fecha ${dateLabel(bill.closing)} · Vence ${dateLabel(bill.due)}',
+          ),
+        ),
+      if (bill.remaining > 0)
+        ListTile(
+          title: const Text('Registrar pagamento'),
+          leading: const Icon(Icons.payments_outlined),
+          onTap: () => _edit('payments', null, bill),
+        ),
+      ExpansionTile(
+        title: Text('Compras e parcelas (${bill.items.length})'),
+        children: [
+          for (final entry in bill.items)
+            ListTile(
+              title: Text(entry.purchase['description'] as String),
+              subtitle: Text(
+                '${entry.number}/${entry.purchase['count']} · ${entry.purchase['category']}',
+              ),
+              trailing: Text(brl(entry.amount)),
+              onTap: () => _edit('purchases', entry.purchase),
+            ),
+        ],
+      ),
+      for (final p in records(_ledger, 'payments').where(
+        (p) => p['cardId'] == bill.card['id'] && p['month'] == bill.month,
+      ))
+        ListTile(
+          title: const Text('Pagamento de fatura'),
+          subtitle: Text(dateLabel(p['date'] as String)),
+          trailing: Text(brl(p['amount'] as int)),
+          onTap: () => _edit('payments', p, bill),
+        ),
+    ]);
+  }
+
+  List<Widget> _cards() {
+    final cards = records(_ledger, 'cards');
+    final allBills = statements(_ledger);
+    final selected = allBills.where((bill) => bill.month == _month);
+    final future = allBills.where(
+      (bill) => bill.month.compareTo(_month) > 0 && bill.remaining > 0,
+    );
+    final overdue = allBills.where(
+      (bill) =>
+          bill.month.compareTo(_month) < 0 &&
+          bill.card['dueDay'] != null &&
+          bill.due.compareTo(iso(DateTime.now())) < 0 &&
+          bill.remaining > 0,
+    );
+    return [
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          FilledButton.tonalIcon(
+            onPressed: () => _edit('cards'),
+            icon: const Icon(Icons.add),
+            label: const Text('Cartão'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: cards.isEmpty ? null : () => _edit('purchases'),
+            icon: const Icon(Icons.shopping_bag_outlined),
+            label: const Text('Compra no cartão'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      _section('Meus cartões', [
+        if (cards.isEmpty)
+          const ListTile(
+            title: Text('Cadastre ou importe seu primeiro cartão.'),
+          ),
+        for (final card in cards)
+          ListTile(
+            leading: const Icon(Icons.credit_card),
+            title: Text(card['name'] as String),
+            subtitle: Text(
+              card['closingDay'] == null || card['dueDay'] == null
+                  ? 'Toque para configurar fechamento e vencimento'
+                  : 'Fecha dia ${card['closingDay']} · Vence dia ${card['dueDay']}',
+            ),
+            trailing: Text(
+              card['limit'] == null
+                  ? 'Limite a definir'
+                  : brl(availableLimit(_ledger, card)),
+            ),
+            onTap: () => _edit('cards', card),
+          ),
+      ]),
+      if (selected.isEmpty)
+        _section('Faturas do mês', [
+          const ListTile(title: Text('Nenhuma neste mês.')),
+        ]),
+      for (final bill in selected) _bill(bill),
+      if (overdue.isNotEmpty)
+        _section('Vencidas de outros meses', [
+          for (final bill in overdue)
+            ListTile(
+              title: Text(bill.card['name'] as String),
+              subtitle: Text(monthLabel(bill.month)),
+              trailing: Text(brl(bill.remaining)),
+              onTap: () => setState(() => _month = bill.month),
+            ),
+        ]),
+      if (future.isNotEmpty)
+        _section('Faturas futuras', [
+          for (final bill in future)
+            ListTile(
+              title: Text(bill.card['name'] as String),
+              subtitle: Text(monthLabel(bill.month)),
+              trailing: Text(brl(bill.remaining)),
+              onTap: () => setState(() => _month = bill.month),
+            ),
+        ]),
+    ];
+  }
+
+  List<Widget> _analysis() {
+    final results = insights(_ledger, _month);
+    return [
+      _section('Análise local', [
+        if (results.isEmpty)
+          const ListTile(
+            title: Text(
+              'Importe ou cadastre lançamentos para acompanhar seus gastos.',
+            ),
+          ),
+        for (final result in results)
+          ListTile(
+            title: Text(result.title),
+            subtitle: Text(result.detail),
+            trailing: result.amount == null ? null : Text(brl(result.amount!)),
+          ),
+      ]),
+      _section('Dados monitorados', [
+        const ListTile(
+          leading: Icon(Icons.description_outlined),
+          title: Text('Planilhas e lançamentos locais'),
+          subtitle: Text(
+            'A análise usa os registros salvos no celular. A sincronização por Open Finance ainda está indisponível.',
+          ),
+        ),
+      ]),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = [
+      'Visão mensal',
+      'Lançamentos',
+      'Cartões e faturas',
+      'Análise',
+    ];
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(labels[_page]),
+        actions: [
+          IconButton(
+            onPressed: _busy || _loading || _storageError ? null : _import,
+            tooltip: 'Importar planilha',
+            icon: const Icon(Icons.upload_file),
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _storageError
+          ? const Center(child: Text('Não foi possível abrir os dados salvos.'))
+          : Column(
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: 'Mês anterior',
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: () =>
+                          setState(() => _month = shiftMonth(_month, -1)),
+                    ),
+                    Text(
+                      monthLabel(_month),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    IconButton(
+                      tooltip: 'Próximo mês',
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed: () =>
+                          setState(() => _month = shiftMonth(_month, 1)),
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: ListView(
+                    key: PageStorageKey(_page),
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 88),
+                    children: switch (_page) {
+                      1 => _entries(),
+                      2 => _cards(),
+                      3 => _analysis(),
+                      _ => _overview(),
+                    },
+                  ),
+                ),
+              ],
+            ),
+      floatingActionButton: _loading || _storageError || _busy
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _edit('entries'),
+              icon: const Icon(Icons.add),
+              label: const Text('Lançamento'),
+            ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _page,
+        onDestinationSelected: (index) => setState(() => _page = index),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_outlined),
+            label: 'Resumo',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            label: 'Lançamentos',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.credit_card),
+            label: 'Cartões',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.insights_outlined),
+            label: 'Análise',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ImportReview extends StatefulWidget {
+  const ImportReview({super.key, required this.plan});
+  final ImportPlan plan;
+
+  @override
+  State<ImportReview> createState() => _ImportReviewState();
+}
+
+class _ImportReviewState extends State<ImportReview> {
+  late final Set<String> selected = {
+    for (final item in widget.plan.items)
+      if (item.selectable && item.selectedByDefault) item.id,
+  };
+  bool pendingOnly = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final pending = widget.plan.items.where((item) => !item.selectable).length;
+    final visible = widget.plan.items
+        .where((item) => !pendingOnly || !item.selectable)
+        .toList();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Prévia da importação')),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              '${selected.length} selecionado(s) · $pending fora da importação',
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              'Confira os meses das parcelas e o vínculo dos pagamentos. A prévia ainda não foi salva.',
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Mostrar só itens fora da importação'),
+            value: pendingOnly,
+            onChanged: (value) => setState(() => pendingOnly = value),
+          ),
+          Expanded(
+            child: ListView.separated(
+              itemCount: visible.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (_, index) {
+                final item = visible[index];
+                if (!item.selectable) {
+                  return ListTile(
+                    leading: const Icon(Icons.info_outline),
+                    title: Text(item.title),
+                    subtitle: Text(item.detail),
+                  );
+                }
+                return CheckboxListTile(
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: selected.contains(item.id),
+                  onChanged: (value) => setState(() {
+                    if (value == true) {
+                      selected.add(item.id);
+                    } else {
+                      selected.remove(item.id);
+                    }
+                  }),
+                  title: Text(item.title),
+                  subtitle: Text(item.detail),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.all(16),
+        child: FilledButton(
+          onPressed: selected.isEmpty
+              ? null
+              : () => Navigator.pop(context, selected),
+          child: const Text('Confirmar importação'),
+        ),
+      ),
+    );
+  }
+}
+
+class RecordEditor extends StatefulWidget {
+  const RecordEditor({
+    super.key,
+    required this.collection,
+    this.item,
+    required this.cards,
+    required this.reference,
+    this.bill,
+  });
+  final String collection;
+  final Record? item;
+  final List<Record> cards;
+  final String reference;
+  final FinanceStatement? bill;
+
+  @override
+  State<RecordEditor> createState() => _RecordEditorState();
+}
+
+class _RecordEditorState extends State<RecordEditor> {
+  final _form = GlobalKey<FormState>();
+  final Map<String, TextEditingController> _fields = {};
+  late String _kind;
+  late String _status;
+  late String _date;
+  late String _card;
+  late bool _recurring;
+  String? _error;
+
+  String _defaultDate() {
+    final now = iso(DateTime.now());
+    return monthOf(now) == widget.reference ? now : '${widget.reference}-01';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final item = widget.item ?? {};
+    _kind = item['kind'] as String? ?? 'expense';
+    _status = item['status'] as String? ?? 'settled';
+    _recurring = item['recurring'] == true;
+    _date =
+        item['date'] as String? ??
+        (widget.collection == 'payments'
+            ? iso(DateTime.now())
+            : _defaultDate());
+    _card =
+        item['cardId'] as String? ??
+        (widget.cards.isEmpty ? '' : widget.cards.first['id'] as String);
+    for (final key in [
+      'description',
+      'type',
+      'method',
+      'party',
+      'category',
+      'name',
+      'closingDay',
+      'dueDay',
+      'count',
+      'firstMonth',
+    ]) {
+      _fields[key] = TextEditingController(
+        text: item[key]?.toString() ?? (key == 'count' ? '1' : ''),
+      );
+    }
+    _fields['amount'] = TextEditingController(
+      text: moneyInput(item['amount'] ?? widget.bill?.remaining),
+    );
+    _fields['limit'] = TextEditingController(text: moneyInput(item['limit']));
+    if (widget.collection == 'purchases' && widget.item == null) {
+      _suggestMonth();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _fields.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  String _value(String name) => _fields[name]!.text.trim();
+  Record? get _selectedCard =>
+      widget.cards.where((card) => card['id'] == _card).firstOrNull;
+
+  void _suggestMonth() {
+    final card = _selectedCard;
+    _fields['firstMonth']!.text =
+        card == null || card['closingDay'] == null || card['dueDay'] == null
+        ? monthOf(_date)
+        : firstStatement(card, _date);
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.parse(_date),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2200),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _date = iso(picked);
+        if (widget.collection == 'purchases') _suggestMonth();
+      });
+    }
+  }
+
+  Widget _text(
+    String name,
+    String label, {
+    bool required = false,
+    bool numeric = false,
+    String? helper,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextFormField(
+        controller: _fields[name],
+        keyboardType: numeric
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : TextInputType.text,
+        textCapitalization: numeric
+            ? TextCapitalization.none
+            : TextCapitalization.sentences,
+        maxLength: 120,
+        decoration: InputDecoration(
+          border: const OutlineInputBorder(),
+          labelText: label,
+          counterText: '',
+          helperText: helper,
+          helperMaxLines: 3,
+        ),
+        validator: required
+            ? (value) => value == null || value.trim().isEmpty
+                  ? 'Preencha este campo.'
+                  : null
+            : null,
+      ),
+    );
+  }
+
+  Widget _dropdown(
+    String label,
+    String value,
+    List<(String, String)> options,
+    ValueChanged<String> onChanged,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: DropdownButtonFormField<String>(
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(
+        border: const OutlineInputBorder(),
+        labelText: label,
+      ),
+      items: [
+        for (final option in options)
+          DropdownMenuItem(value: option.$1, child: Text(option.$2)),
+      ],
+      onChanged: (updated) {
+        if (updated != null) setState(() => onChanged(updated));
+      },
+    ),
+  );
+
+  int _money(String key, {bool allowZero = false}) {
+    final amount = parseMoney(_value(key));
+    if (amount == null || amount < (allowZero ? 0 : 1)) {
+      throw FormatException(
+        allowZero
+            ? 'Informe um limite válido.'
+            : 'Informe um valor acima de R\$ 0,00.',
+      );
+    }
+    return amount;
+  }
+
+  int _day(String key) {
+    final day = int.tryParse(_value(key));
+    if (day == null || day < 1 || day > 31) {
+      throw const FormatException('Use dias entre 1 e 31.');
+    }
+    return day;
+  }
+
+  void _submit() {
+    if (!(_form.currentState?.validate() ?? false)) return;
+    final item = widget.item ?? {};
+    final id = item['id'] ?? newId();
+    try {
+      late final Record out;
+      switch (widget.collection) {
+        case 'cards':
+          out = {
+            ...item,
+            'id': id,
+            'name': _value('name'),
+            'limit': _money('limit', allowZero: true),
+            'closingDay': _day('closingDay'),
+            'dueDay': _day('dueDay'),
+          };
+        case 'purchases':
+          final amount = _money('amount');
+          final count = int.tryParse(_value('count')) ?? 0;
+          final first = _value('firstMonth');
+          if (count < 1 || count > 120 || count > amount) {
+            throw const FormatException(
+              'Use de 1 a 120 parcelas de pelo menos um centavo.',
+            );
+          }
+          if (!RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(first) ||
+              first.compareTo(monthOf(_date)) < 0) {
+            throw const FormatException(
+              'Use AAAA-MM, no mês da compra ou depois.',
+            );
+          }
+          out = {
+            ...item,
+            'id': id,
+            'cardId': _card,
+            'date': _date,
+            'description': _value('description'),
+            'category': _value('category').isEmpty
+                ? categorize(
+                        _value('description'),
+                        card: _selectedCard?['name'] as String?,
+                      ) ??
+                      'Outros'
+                : _value('category'),
+            'amount': amount,
+            'count': count,
+            'firstMonth': first,
+          };
+        case 'payments':
+          final bill = widget.bill!;
+          final amount = _money('amount');
+          if (amount > bill.remaining + ((item['amount'] ?? 0) as int)) {
+            throw const FormatException(
+              'O pagamento supera o saldo da fatura.',
+            );
+          }
+          if (_date.compareTo(iso(DateTime.now())) > 0) {
+            throw const FormatException(
+              'Use a data em que o pagamento foi realizado.',
+            );
+          }
+          out = {
+            ...item,
+            'id': id,
+            'cardId': bill.card['id'],
+            'month': bill.month,
+            'date': _date,
+            'amount': amount,
+          };
+        default:
+          final description = _value('description');
+          final category = _value('category');
+          out = {
+            ...item,
+            'id': id,
+            'kind': _kind,
+            'date': _date,
+            'description': description,
+            'amount': _money('amount'),
+            'type': _value('type'),
+            'method': _value('method'),
+            'party': _kind == 'income' ? _value('party') : '',
+            'category': _kind == 'expense'
+                ? (category.isEmpty
+                      ? categorize(description) ?? 'Outros'
+                      : category)
+                : '',
+            'status': _status,
+            'recurring': _recurring,
+            'overrides': _recurring && item['date'] == _date
+                ? item['overrides']
+                : null,
+          };
+      }
+      Navigator.pop(context, out);
+    } on FormatException catch (error) {
+      setState(() => _error = error.message);
+    }
+  }
+
+  Future<void> _delete() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remover registro?'),
+        content: const Text(
+          'Parcelas da compra ou ocorrências mensais do lançamento também serão removidas.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remover'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true && mounted) {
+      Navigator.pop(context, {'id': widget.item!['id'], 'delete': true});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final collection = widget.collection;
+    final title = switch (collection) {
+      'cards' => 'Cartão',
+      'purchases' => 'Compra no cartão',
+      'payments' => 'Pagamento de fatura',
+      _ => 'Lançamento',
+    };
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: Form(
+        key: _form,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (collection == 'cards') ...[
+              _text('name', 'Nome do cartão', required: true),
+              _text(
+                'limit',
+                'Limite total (R\$)',
+                required: true,
+                numeric: true,
+              ),
+              _text(
+                'closingDay',
+                'Dia de fechamento',
+                required: true,
+                numeric: true,
+              ),
+              _text(
+                'dueDay',
+                'Dia de vencimento',
+                required: true,
+                numeric: true,
+              ),
+            ] else ...[
+              if (collection == 'entries')
+                _dropdown('Movimento', _kind, [
+                  ('expense', 'Despesa direta'),
+                  ('income', 'Receita'),
+                ], (value) => _kind = value),
+              if (collection == 'purchases')
+                _dropdown(
+                  'Cartão',
+                  _card,
+                  [
+                    for (final card in widget.cards)
+                      (card['id'] as String, card['name'] as String),
+                  ],
+                  (value) {
+                    _card = value;
+                    _suggestMonth();
+                  },
+                ),
+              if (collection == 'payments')
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    '${widget.bill!.card['name']} · ${monthLabel(widget.bill!.month)}',
+                  ),
+                ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.event_outlined),
+                label: Text('Data: ${dateLabel(_date)}'),
+                onPressed: _pickDate,
+              ),
+              const SizedBox(height: 12),
+              if (collection != 'payments')
+                _text('description', 'Descrição', required: true),
+              _text(
+                'amount',
+                collection == 'purchases' ? 'Valor total (R\$)' : 'Valor (R\$)',
+                required: true,
+                numeric: true,
+              ),
+              if (collection == 'purchases' ||
+                  collection == 'entries' && _kind == 'expense')
+                _text(
+                  'category',
+                  'Categoria',
+                  helper:
+                      'Se vazio, sugerimos uma categoria quando há correspondência.',
+                ),
+              if (collection == 'entries') ...[
+                _text('type', 'Tipo'),
+                _text('method', 'Modo'),
+                if (_kind == 'income') _text('party', 'Fonte / pagador'),
+                _dropdown('Status', _status, [
+                  ('settled', 'Recebido ou pago'),
+                  ('pending', 'Pendente'),
+                ], (value) => _status = value),
+                SwitchListTile(
+                  title: const Text('Repetir mensalmente'),
+                  value: _recurring,
+                  onChanged: (value) => setState(() => _recurring = value),
+                ),
+                if (_kind == 'expense')
+                  const Text(
+                    'Registre compras e pagamentos de fatura em Cartões.',
+                  ),
+              ],
+              if (collection == 'purchases') ...[
+                _text(
+                  'count',
+                  'Número de parcelas',
+                  required: true,
+                  numeric: true,
+                ),
+                _text(
+                  'firstMonth',
+                  'Primeira fatura (AAAA-MM)',
+                  required: true,
+                  helper: 'Informe o mês de vencimento da primeira parcela.',
+                ),
+              ],
+            ],
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            FilledButton(onPressed: _submit, child: const Text('Salvar')),
+            if (widget.item != null)
+              TextButton(
+                onPressed: _delete,
+                child: const Text('Remover registro'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
