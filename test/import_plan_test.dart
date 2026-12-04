@@ -114,6 +114,32 @@ void main() {
     );
   });
 
+  test('keeps a purchase with inconsistent installment months in review', () {
+    const card = SheetRow('Cartão de Crédito', 3, 'card', {
+      'card': 'Cartão QA',
+      'limit': '1000',
+    });
+    SheetRow purchase(int line, String part, String amount, String month) =>
+        SheetRow('Cartão de Crédito', line, 'purchase', {
+          'card': 'Cartão QA',
+          'date': '2026-11-12',
+          'description': 'Compra QA',
+          'amount': '100,01',
+          'partAmount': amount,
+          'count': '3',
+          'part': part,
+          'firstMonth': month,
+        });
+    final plan = planImport([
+      card,
+      purchase(4, '1/3', '33,34', '2026-12'),
+      purchase(5, '2/3', '33,34', '2027-02'),
+    ], {});
+    final flagged = plan.items.singleWhere((item) => item.kind == 'purchase');
+    expect(flagged.selectable, isFalse);
+    expect(flagged.detail, contains('divergente'));
+  });
+
   test('refuses an orphaned purchase when its imported card is unchecked', () {
     const rows = [
       SheetRow('Cartão de Crédito', 10, 'card', {

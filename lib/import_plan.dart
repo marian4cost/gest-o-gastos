@@ -80,6 +80,7 @@ class _C {
 String _v(SheetRow r, String k) => (r.values[k] ?? '').trim();
 String _n(Object? x) => (x ?? '')
     .toString()
+    .toLowerCase()
     .replaceAll('á', 'a')
     .replaceAll('à', 'a')
     .replaceAll('ã', 'a')
@@ -92,7 +93,6 @@ String _n(Object? x) => (x ?? '')
     .replaceAll('õ', 'o')
     .replaceAll('ú', 'u')
     .replaceAll('ç', 'c')
-    .toLowerCase()
     .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
     .trim();
 String _month(String d) => d.length >= 7 ? d.substring(0, 7) : '';
@@ -199,25 +199,26 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
   for (final g in groups.values) {
     final r = g.first, count = _i(_v(r, 'count')) ?? _part(_v(r, 'part'))!.$2;
     final parts = g.map((x) => _part(_v(x, 'part'))?.$1).toList();
-    final values = g
-        .map((x) => _money(_v(x, 'partAmount')) ?? _money(_v(x, 'amount')))
-        .toList();
-    final total =
-        _money(_v(r, 'amount')) ??
-        values.whereType<int>().fold<int>(0, (a, b) => a + b);
+    final values = g.map((x) => _money(_v(x, 'partAmount'))).toList();
+    final total = _money(_v(r, 'amount')) ?? 0;
     final starts = <String>{};
     for (var i = 0; i < g.length; i++) {
       final partNumber = parts[i];
       if (partNumber == null || partNumber > count) continue;
-      final installmentMonth = _v(g[i], 'firstMonth').isEmpty
-          ? _month(_v(g[i], 'date'))
-          : _v(g[i], 'firstMonth');
-      if (installmentMonth.isNotEmpty) {
+      final installmentMonth = _v(g[i], 'firstMonth');
+      if (_validMonth(installmentMonth)) {
         starts.add(_shiftMonth(installmentMonth, 1 - partNumber));
       }
     }
     final complete =
+        count <= 120 &&
         starts.length == 1 &&
+        starts.single.compareTo(_month(_v(r, 'date'))) >= 0 &&
+        g.every(
+          (row) =>
+              _validMonth(_v(row, 'firstMonth')) &&
+              _part(_v(row, 'part'))?.$2 == count,
+        ) &&
         parts.every(
           (number) => number != null && number >= 1 && number <= count,
         ) &&
@@ -245,7 +246,7 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
       );
       continue;
     }
-    final start = starts.single;
+    final start = starts.length == 1 ? starts.single : '';
     final rec = <String, dynamic>{
       'id': _id('purchase', [
         card['id'],
@@ -276,12 +277,9 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
     final clash = out.any(
       (x) => x.kind == 'purchase' && x.record?['id'] == rec['id'],
     );
-    final sched = g
-        .map(
-          (x) =>
-              '${_part(_v(x, 'part'))?.$1}/$count • ${_v(x, 'firstMonth').isEmpty ? _month(_v(x, 'date')) : _v(x, 'firstMonth')} • ${_brl(_money(_v(x, 'partAmount')) ?? 0)}',
-        )
-        .join('; ');
+    final sched = complete
+        ? _schedule(start, total, count)
+        : 'Confira as parcelas na planilha';
     final review = !complete || dup || clash;
     out.add(
       _C(
@@ -318,7 +316,11 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
         ? _month(date)
         : _v(r, 'firstMonth');
     final part = _part(_v(r, 'part'));
-    final start = part == null ? rowMonth : _shiftMonth(rowMonth, 1 - part.$1);
+    final start = !_validMonth(rowMonth)
+        ? ''
+        : part == null
+        ? rowMonth
+        : _shiftMonth(rowMonth, 1 - part.$1);
     final rec = <String, dynamic>{
       'id': _id('purchase', [card['id'], date, _n(desc), amount, count, start]),
       'cardId': card['id'],
@@ -347,13 +349,19 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
             (installmentValue == null ||
                 installmentValue == _installment(amount, count, part.$1)));
     final ambiguous = count > 1 && part == null;
-    final review =
-        dup || !consistentPart || ambiguous || amount <= 0 || count > amount;
+    final valid =
+        _validMonth(start) &&
+        start.compareTo(_month(date)) >= 0 &&
+        amount > 0 &&
+        count >= 1 &&
+        count <= 120 &&
+        count <= amount;
+    final review = dup || !consistentPart || ambiguous || !valid;
     out.add(
       _C(
         rec['id'],
         'Compra: $desc',
-        '${_brl(amount)} • $count parcelas • ${List<int>.generate(count, (i) => i + 1).map((n) => '$n/$count em ${_shiftMonth(start, n - 1)}').join('; ')} • ${r.sheet}, linha ${r.number}${part != null ? ' • fatura inicial inferida pela parcela ${part.$1}' : ''}${!consistentPart ? ' • valor da parcela divergente' : ''}${ambiguous ? ' • identifique a parcela para inferir o mês inicial' : ''}${dup ? ' • já importada' : ''}',
+        '${_brl(amount)} • $count parcelas • ${valid ? _schedule(start, amount, count) : 'Confira o valor, o mês e a quantidade de parcelas'} • ${r.sheet}, linha ${r.number}${part != null ? ' • fatura inicial inferida pela parcela ${part.$1}' : ''}${!consistentPart ? ' • valor da parcela divergente' : ''}${ambiguous ? ' • identifique a parcela para inferir o mês inicial' : ''}${dup ? ' • já importada' : ''}',
         'purchase',
         review ? null : rec,
         ok: !review,
@@ -366,6 +374,7 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
     final date = _v(r, 'date'),
         desc = _v(r, 'description'),
         amount = _money(_v(r, 'amount'));
+    if (_isPayment(r)) continue;
     if (r.values['incomplete'] == 'true') {
       out.add(
         _C(
@@ -379,7 +388,6 @@ ImportPlan planImport(List<SheetRow> rows, Map<String, dynamic> state) {
       );
       continue;
     }
-    if (_isPayment(r)) continue;
     if (date.isEmpty || desc.isEmpty || amount == null || amount <= 0) {
       out.add(
         _C(
@@ -502,8 +510,19 @@ void _payments(
             'date': date,
             'amount': amount,
           };
+    final valid =
+        date.isNotEmpty &&
+        amount != null &&
+        amount > 0 &&
+        _validMonth(month) &&
+        _v(r, 'status') != 'pending';
     final review =
-        rec == null || dup || balance <= 0 || amount! > balance || outflow;
+        rec == null ||
+        !valid ||
+        dup ||
+        balance <= 0 ||
+        amount > balance ||
+        outflow;
     final reason = card == null
         ? 'associe o cartão'
         : dup
@@ -512,9 +531,11 @@ void _payments(
         ? 'saída também consta como despesa'
         : month.isEmpty
         ? 'mês de referência não identificado'
+        : !valid
+        ? 'confira a data, o valor e a confirmação do pagamento'
         : balance <= 0
         ? 'importe compras antes do pagamento'
-        : amount! > balance
+        : amount > balance
         ? 'supera saldo ${_brl(balance)}'
         : '';
     out.add(
@@ -595,18 +616,31 @@ String _inferCard(
   List<Map<String, dynamic>> cards,
   Map<String, Map<String, dynamic>> pending,
 ) {
-  final text = _n(_v(row, 'description'));
-  final names = <String>[
-    ...cards.map((card) => card['name'].toString()),
-    ...pending.values.map((card) => card['name'].toString()),
-  ].where((name) => name.isNotEmpty && text.contains(_n(name))).toSet();
+  final text = ' ${_n(_v(row, 'description'))} ';
+  final names =
+      <String>[
+            ...cards.map((card) => card['name'].toString()),
+            ...pending.values.map((card) => card['name'].toString()),
+          ]
+          .where(
+            (name) => _n(name).isNotEmpty && text.contains(' ${_n(name)} '),
+          )
+          .toSet();
   return names.length == 1 ? names.single : '';
 }
 
 String? _invoiceMonth(String description, String date) {
   final text = _n(description);
-  final iso = RegExp(r'\b(20\d{2})[-/](0?[1-9]|1[0-2])\b').firstMatch(text);
+  final iso = RegExp(
+    r'\b(20\d{2})[-/](0?[1-9]|1[0-2])\b',
+  ).firstMatch(description);
   if (iso != null) return '${iso.group(1)}-${iso.group(2)!.padLeft(2, '0')}';
+  final brazilian = RegExp(
+    r'\b(0?[1-9]|1[0-2])/(20\d{2})\b',
+  ).firstMatch(description);
+  if (brazilian != null) {
+    return '${brazilian.group(2)}-${brazilian.group(1)!.padLeft(2, '0')}';
+  }
   final word = RegExp(
     r'\b(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\b',
   ).firstMatch(text);
@@ -643,6 +677,16 @@ int _installment(int total, int count, int number) {
   final base = total ~/ count;
   return base + (number <= total - base * count ? 1 : 0);
 }
+
+bool _validMonth(String month) =>
+    RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(month);
+
+String _schedule(String start, int total, int count) => List.generate(count, (
+  index,
+) {
+  final number = index + 1;
+  return '$number/$count em ${_shiftMonth(start, index)} • ${_brl(_installment(total, count, number))}';
+}).join('; ');
 
 String _shiftMonth(String month, int delta) {
   final parts = month.split('-');
