@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:isolate';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -276,7 +276,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     try {
       final bytes = await _file.invokeMethod<Uint8List>('openWorkbook');
       if (bytes == null || !mounted) return;
-      final rows = await Isolate.run(() => readWorkbook(bytes));
+      final rows = await compute(readWorkbook, bytes);
       if (!mounted) return;
       final plan = planImport(rows, _ledger);
       if (plan.items.isEmpty) {
