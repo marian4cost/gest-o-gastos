@@ -48,7 +48,9 @@ void main() {
       expect(done(), isTrue);
     }
 
-    final importButton = find.byTooltip('Importar planilha');
+    final importButton = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Importar planilha',
+    );
     bool canImport() =>
         importButton.evaluate().isNotEmpty &&
         tester.widget<IconButton>(importButton).onPressed != null;
