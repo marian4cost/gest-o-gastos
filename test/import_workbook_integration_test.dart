@@ -54,24 +54,26 @@ void main() {
     bool canImport() =>
         importButton.evaluate().isNotEmpty &&
         tester.widget<IconButton>(importButton).onPressed != null;
+    final preview = find.text('Prévia da importação');
+    final confirm = find.widgetWithText(FilledButton, 'Confirmar importação');
+    bool returnedToLedger() => preview.evaluate().isEmpty && canImport();
 
     Future<void> openPreview() async {
       await tester.runAsync(() => tester.tap(importButton));
-      final preview = find.text('Prévia da importação');
-      await waitFor(() => preview.evaluate().isNotEmpty);
+      await waitFor(() => confirm.hitTestable().evaluate().isNotEmpty);
       expect(preview, findsOneWidget);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
     }
 
     await openPreview();
     expect(await prefs.getString('gastos.ledger.v2'), isNull);
     await tester.binding.handlePopRoute();
-    await waitFor(canImport);
+    await waitFor(returnedToLedger);
     expect(await prefs.getString('gastos.ledger.v2'), isNull);
 
     await openPreview();
-    await tester.tap(find.widgetWithText(FilledButton, 'Confirmar importação'));
-    await waitFor(canImport);
+    await tester.tap(confirm);
+    await waitFor(returnedToLedger);
     final saved =
         jsonDecode((await prefs.getString('gastos.ledger.v2'))!) as Map;
     expect(saved['purchases'], hasLength(1));
