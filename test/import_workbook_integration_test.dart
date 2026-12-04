@@ -1,0 +1,284 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gestao_gastos/finance.dart';
+import 'package:gestao_gastos/import_plan.dart';
+import 'package:gestao_gastos/sheet_reader.dart';
+
+void main() {
+  test(
+    'reads, previews, imports and reconciles a workbook without duplicates',
+    () {
+      final rows = readWorkbook(_workbook());
+      final emptyState = {
+        'cards': <dynamic>[],
+        'entries': <dynamic>[],
+        'purchases': <dynamic>[],
+        'payments': <dynamic>[],
+      };
+      final plan = planImport(rows, emptyState);
+
+      final purchase = plan.items.singleWhere(
+        (item) => item.kind == 'purchase',
+      );
+      expect(purchase.selectable, isTrue);
+      expect(purchase.record!['amount'], 10001);
+      expect(purchase.record!['count'], 3);
+      expect(purchase.record!['firstMonth'], '2026-12');
+      expect(purchase.detail, contains('33,34'));
+      expect(purchase.detail, contains('33,33'));
+
+      final payment = plan.items.singleWhere(
+        (item) => item.kind == 'payment' && item.selectable,
+      );
+      expect(payment.record!['amount'], 3000);
+      expect(payment.record!['month'], '2026-12');
+
+      final ambiguousPayment = plan.items.singleWhere(
+        (item) => item.kind == 'payment' && !item.selectable,
+      );
+      expect(ambiguousPayment.record, isNull);
+      expect(ambiguousPayment.detail, contains('associe o cartão'));
+
+      final normalExpense = plan.items.singleWhere(
+        (item) => item.title.contains('Internet'),
+      );
+      expect(normalExpense.kind, 'expense');
+      expect(normalExpense.selectable, isTrue);
+
+      final selected = {
+        for (final item in plan.items)
+          if (item.selectable && item.selectedByDefault) item.id,
+      };
+      final imported = plan.apply(selected);
+
+      expect((imported['cards'] as List), hasLength(1));
+      expect((imported['purchases'] as List), hasLength(1));
+      expect((imported['payments'] as List), hasLength(1));
+      expect((imported['entries'] as List), hasLength(2));
+      expect(
+        (imported['entries'] as List).any(
+          (entry) =>
+              (entry as Map)['description'].toString().contains('fatura'),
+        ),
+        isFalse,
+      );
+
+      final december = monthSummary(imported, '2026-12');
+      expect(december.income, 200000);
+      expect(december.expenses, 4134);
+      expect(december.cashIn, 200000);
+      expect(december.cashOut, 3800);
+      expect(december.categories['Educação'], 3334);
+      expect(december.categories['Moradia'], 800);
+
+      final january = monthSummary(imported, '2027-01');
+      final february = monthSummary(imported, '2027-02');
+      expect(january.expenses, 3334);
+      expect(february.expenses, 3333);
+
+      final repeatedPlan = planImport(rows, imported);
+      final repeated = repeatedPlan.apply({
+        for (final item in repeatedPlan.items)
+          if (item.selectable && item.selectedByDefault) item.id,
+      });
+      expect((repeated['cards'] as List), hasLength(1));
+      expect((repeated['purchases'] as List), hasLength(1));
+      expect((repeated['payments'] as List), hasLength(1));
+      expect((repeated['entries'] as List), hasLength(2));
+      expect(monthSummary(repeated, '2026-12').expenses, december.expenses);
+      expect(monthSummary(repeated, '2026-12').cashOut, december.cashOut);
+    },
+  );
+}
+
+Uint8List _workbook() {
+  final archive = Archive()
+    ..addFile(
+      ArchiveFile.string(
+        'xl/workbook.xml',
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Dezembro 2026" sheetId="1" r:id="rId1"/>'
+            '<sheet name="Cartão de Crédito" sheetId="2" r:id="rId2"/></sheets></workbook>',
+      ),
+    )
+    ..addFile(
+      ArchiveFile.string(
+        'xl/_rels/workbook.xml.rels',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="worksheet" Target="worksheets/sheet2.xml"/>'
+            '</Relationships>',
+      ),
+    )
+    ..addFile(
+      ArchiveFile.string(
+        'xl/worksheets/sheet1.xml',
+        _worksheet([
+          ['ENTRADAS / RECEITAS'],
+          [
+            'Data',
+            'Tipo',
+            'Modo',
+            'Fonte / Pagador',
+            'Descrição',
+            'Status',
+            'Valor',
+          ],
+          [
+            '2026-12-01',
+            'Salário',
+            'Pix',
+            'Empresa QA',
+            'Salário QA',
+            'Recebido',
+            '2.000,00',
+          ],
+          ['SAÍDAS / DESPESAS'],
+          [
+            'Data',
+            'Tipo',
+            'Mensalmente?',
+            'Modo',
+            'Categoria',
+            'Descrição',
+            'Valor',
+          ],
+          [
+            '2026-12-03',
+            'Fixa',
+            'Não',
+            'Pix',
+            'Moradia',
+            'Internet QA',
+            '8,00',
+          ],
+          [
+            '2026-12-04',
+            'Variável',
+            'Não',
+            'Pix',
+            'Outros',
+            'Pagamento fatura Cartão QA dezembro 2026',
+            '30,00',
+          ],
+          [
+            '2026-12-04',
+            'Variável',
+            'Não',
+            'Pix',
+            'Outros',
+            'fatura do cartão - outubro',
+            '50,00',
+          ],
+        ]),
+      ),
+    )
+    ..addFile(
+      ArchiveFile.string(
+        'xl/worksheets/sheet2.xml',
+        _worksheet([
+          [
+            'Data da Compra',
+            'Cartão Utilizado',
+            'Descrição / Estabelecimento',
+            'Categoria',
+            'Valor Total (R\$)',
+            'Parcelado?',
+            'Parcela',
+            'Valor Parcela Mês (R\$)',
+            'Mês Fatura',
+            'Status da Fatura',
+          ],
+          [
+            '2026-11-10',
+            'Cartão QA',
+            'Curso QA',
+            'Educação',
+            '100,01',
+            'Sim',
+            '1/3',
+            '33,34',
+            '12/2026',
+            'Aberta',
+          ],
+          [
+            '2026-11-10',
+            'Cartão QA',
+            'Curso QA',
+            'Educação',
+            '100,01',
+            'Sim',
+            '2/3',
+            '33,34',
+            '01/2027',
+            'Aberta',
+          ],
+          [
+            '2026-11-10',
+            'Cartão QA',
+            'Curso QA',
+            'Educação',
+            '100,01',
+            'Sim',
+            '3/3',
+            '33,33',
+            '02/2027',
+            'Aberta',
+          ],
+          [],
+          [
+            'Cartão / Banco',
+            'Limite Total',
+            'Fatura Atual',
+            'Limite Disponível',
+          ],
+          ['Cartão QA', '1.000,00', '33,34', '966,66'],
+        ]),
+      ),
+    );
+
+  final encoded = ZipEncoder().encode(archive);
+  if (encoded == null) {
+    throw StateError('Não foi possível criar o XLSX sintético de teste.');
+  }
+  return Uint8List.fromList(encoded);
+}
+
+String _worksheet(List<List<String>> rows) {
+  final result = StringBuffer(
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>',
+  );
+  for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    final row = rows[rowIndex];
+    result.write('<row r="${rowIndex + 1}">');
+    for (var column = 0; column < row.length; column++) {
+      final value = row[column];
+      if (value.isEmpty) continue;
+      result.write(
+        '<c r="${_cellRef(column, rowIndex + 1)}" t="inlineStr"><is><t>',
+      );
+      result.write(_xml(value));
+      result.write('</t></is></c>');
+    }
+    result.write('</row>');
+  }
+  result.write('</sheetData></worksheet>');
+  return result.toString();
+}
+
+String _cellRef(int column, int row) {
+  var number = column + 1;
+  var letters = '';
+  while (number > 0) {
+    final remainder = (number - 1) % 26;
+    letters = String.fromCharCode(65 + remainder) + letters;
+    number = (number - 1) ~/ 26;
+  }
+  return '$letters$row';
+}
+
+String _xml(String value) => const HtmlEscape().convert(value);
