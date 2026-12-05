@@ -83,6 +83,8 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   bool _loading = true;
   bool _storageError = false;
   bool _busy = false;
+  bool _saving = false;
+  Set<String>? _deletionSelection;
   bool _checkingUpdates = false;
   bool _installingUpdate = false;
   double? _downloadProgress;
@@ -131,8 +133,16 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     if (_storageError) {
       throw const FormatException('Os dados salvos estão indisponíveis.');
     }
-    await _prefs.setString(_key, jsonEncode(next));
-    if (mounted) setState(() => _ledger = next);
+    if (_saving) {
+      throw const FormatException('Já há uma alteração sendo salva.');
+    }
+    _saving = true;
+    try {
+      await _prefs.setString(_key, jsonEncode(next));
+      if (mounted) setState(() => _ledger = next);
+    } finally {
+      _saving = false;
+    }
   }
 
   Record _copy() => jsonDecode(jsonEncode(_ledger)) as Record;
@@ -227,7 +237,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   }
 
   Future<void> _backup({required bool restore}) async {
-    if (_busy || _loading || (restore == false && _storageError)) return;
+    if (_busy || _saving || _loading || (!restore && _storageError)) return;
     setState(() => _busy = true);
     try {
       if (!restore) {
@@ -324,6 +334,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   }
 
   Future<void> _edit(String key, [Record? item, FinanceStatement? bill]) async {
+    if (_busy) return;
     final result = await Navigator.of(context).push<Record>(
       MaterialPageRoute(
         builder: (_) => RecordEditor(
@@ -336,34 +347,22 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       ),
     );
     if (result == null || !mounted) return;
-    final next = _copy();
-    final list = records(next, key);
     if (result['delete'] == true) {
-      if (key == 'cards' &&
-          (records(next, 'purchases').any((p) => p['cardId'] == result['id']) ||
-              records(
-                next,
-                'payments',
-              ).any((p) => p['cardId'] == result['id']))) {
-        _notice('Este cartão tem compras ou pagamentos vinculados.');
-        return;
-      }
-      list.removeWhere((row) => row['id'] == result['id']);
-    } else {
-      final index = list.indexWhere((row) => row['id'] == result['id']);
-      if (index < 0) {
-        list.add(result);
-      } else {
-        list[index] = result;
-      }
-    }
-    if (statements(next).any((bill) => bill.paid > bill.total)) {
-      _notice('Esta alteração deixaria um pagamento acima do total da fatura.');
+      await _removeRecord(key, result, confirmed: true);
       return;
     }
+    final next = _copy();
+    final list = records(next, key);
+    final index = list.indexWhere((row) => row['id'] == result['id']);
+    if (index < 0) {
+      list.add(result);
+    } else {
+      list[index] = result;
+    }
+    if (_rejectOverpaidBill(next)) return;
     try {
       await _save(next);
-      if (mounted && result['delete'] != true && item == null) {
+      if (mounted && item == null) {
         setState(() {
           if (key == 'entries') _month = monthOf(result['date']);
           if (key == 'purchases') _month = result['firstMonth'] as String;
@@ -375,7 +374,197 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     }
   }
 
+  bool _rejectOverpaidBill(Record ledger) {
+    if (!statements(ledger).any((bill) => bill.paid > bill.total)) return false;
+    _notice('Esta alteração deixaria um pagamento acima do total da fatura.');
+    return true;
+  }
+
+  Future<void> _removeRecord(
+    String key,
+    Record item, {
+    bool confirmed = false,
+  }) async {
+    if (_busy || _saving) {
+      _notice('Aguarde a alteração atual antes de excluir.');
+      return;
+    }
+    final id =
+        (key == 'entries' && !confirmed ? item['sourceId'] : item['id'])
+            as String;
+    final isCard = key == 'cards';
+    if (isCard && _linkedCardIds().contains(id)) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Cartão com registros vinculados'),
+          content: const Text(
+            'Este cartão tem compras ou pagamentos vinculados. Confira esses registros nas faturas antes de excluir o cartão.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    if (!confirmed) {
+      final name = item[isCard ? 'name' : 'description'];
+      final message = item['recurring'] == true
+          ? 'Excluir “$name” também remove todas as suas ocorrências mensais.'
+          : '“$name” será removido dos seus registros.';
+      if (!await _confirmDeletion(
+        isCard ? 'Excluir cartão?' : 'Excluir lançamento?',
+        message,
+      )) {
+        return;
+      }
+    }
+    await _deleteRecords(key, {id});
+  }
+
+  Future<bool> _confirmDeletion(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Excluir'),
+            ),
+          ],
+        ),
+      ) ==
+      true;
+
+  Set<Object?> _linkedCardIds() => {
+    for (final key in ['purchases', 'payments'])
+      for (final row in records(_ledger, key)) row['cardId'],
+  };
+
+  Future<void> _deleteSelection(String key) async {
+    final ids = Set<String>.of(_deletionSelection ?? {});
+    if (ids.isEmpty || _busy || _saving) return;
+    final isCard = key == 'cards';
+    final message = isCard
+        ? 'Remover ${ids.length} cartão(ões) sem compras ou pagamentos vinculados?'
+        : 'Remover ${ids.length} lançamento(s)? Lançamentos recorrentes perdem todas as ocorrências mensais.';
+    if (await _confirmDeletion(
+      isCard
+          ? 'Excluir cartões selecionados?'
+          : 'Excluir lançamentos selecionados?',
+      message,
+    )) {
+      await _deleteRecords(key, ids);
+    }
+  }
+
+  Future<void> _deleteRecords(String key, Set<String> ids) async {
+    if (!mounted || _busy || _saving) return;
+    if (key == 'cards' && ids.any(_linkedCardIds().contains)) {
+      _notice('Um cartão selecionado tem compras ou pagamentos vinculados.');
+      return;
+    }
+    final next = _copy();
+    records(next, key).removeWhere((row) => ids.contains(row['id']));
+    if (key == 'purchases' && _rejectOverpaidBill(next)) return;
+    setState(() => _busy = true);
+    try {
+      await _save(next);
+      if (mounted) setState(() => _deletionSelection = null);
+      _notice(switch ((key, ids.length)) {
+        ('entries', 1) => 'Lançamento excluído.',
+        ('cards', 1) => 'Cartão excluído.',
+        (_, 1) => 'Registro excluído.',
+        _ => 'Registros excluídos.',
+      });
+    } catch (_) {
+      _notice('Não foi possível excluir o registro.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _navigate({int? page, String? month}) {
+    if (_busy) return;
+    setState(() {
+      _deletionSelection = null;
+      _page = page ?? _page;
+      _month = month ?? _month;
+    });
+  }
+
+  void _toggleDeletionSelection(String id) {
+    final selection = _deletionSelection;
+    if (selection == null || _busy) return;
+    setState(() {
+      if (!selection.remove(id)) selection.add(id);
+    });
+  }
+
+  Widget _deletionToolbar(String key, Set<String> eligibleIds) {
+    final selection = _deletionSelection;
+    if (selection == null) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          onPressed: _busy || eligibleIds.isEmpty
+              ? null
+              : () => setState(() => _deletionSelection = {}),
+          icon: const Icon(Icons.checklist),
+          label: const Text('Selecionar'),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('${selection.length} selecionado(s)'),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: _busy || selection.containsAll(eligibleIds)
+                  ? null
+                  : () => setState(() => selection.addAll(eligibleIds)),
+              child: const Text('Selecionar tudo'),
+            ),
+            TextButton(
+              onPressed: _busy || selection.isEmpty
+                  ? null
+                  : () => setState(selection.clear),
+              child: const Text('Limpar seleção'),
+            ),
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _deletionSelection = null),
+              child: const Text('Sair da seleção'),
+            ),
+            FilledButton.icon(
+              onPressed: _busy || selection.isEmpty
+                  ? null
+                  : () => _deleteSelection(key),
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Excluir selecionados'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Future<void> _toggleEntry(Record occurrence) async {
+    if (_busy || _saving) return;
     final next = _copy();
     final source = records(
       next,
@@ -486,7 +675,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   List<Widget> _entries() {
     final items = movements(_ledger, _month)
       ..sort((a, b) => (b['date'] as String).compareTo(a['date'] as String));
+    final selection = _deletionSelection;
     return [
+      _deletionToolbar('entries', {
+        for (final item in items) item['sourceId'] as String,
+      }),
+      const SizedBox(height: 8),
       for (final (kind, heading) in [
         ('income', 'Receitas'),
         ('expense', 'Despesas diretas'),
@@ -496,6 +690,17 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
             const ListTile(title: Text('Nenhum lançamento neste mês.')),
           for (final e in items.where((e) => e['kind'] == kind))
             ListTile(
+              leading: selection == null
+                  ? null
+                  : Checkbox(
+                      value: selection.contains(e['sourceId']),
+                      onChanged: _busy
+                          ? null
+                          : (_) => _toggleDeletionSelection(
+                              e['sourceId'] as String,
+                            ),
+                      semanticLabel: e['description'] as String,
+                    ),
               title: Text(e['description'] as String),
               subtitle: Text(
                 [
@@ -507,28 +712,39 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                       : 'Pendente',
                 ].join(' · '),
               ),
-              onTap: () => _edit(
-                'entries',
-                records(
-                  _ledger,
-                  'entries',
-                ).firstWhere((r) => r['id'] == e['sourceId']),
-              ),
+              onTap: selection != null
+                  ? () => _toggleDeletionSelection(e['sourceId'] as String)
+                  : () => _edit(
+                      'entries',
+                      records(
+                        _ledger,
+                        'entries',
+                      ).firstWhere((r) => r['id'] == e['sourceId']),
+                    ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(brl(e['amount'] as int)),
-                  IconButton(
-                    tooltip: e['status'] == 'settled'
-                        ? 'Marcar pendente'
-                        : 'Dar baixa neste mês',
-                    icon: Icon(
-                      e['status'] == 'settled'
-                          ? Icons.check_circle
-                          : Icons.radio_button_unchecked,
+                  if (selection == null)
+                    IconButton(
+                      tooltip: e['status'] == 'settled'
+                          ? 'Marcar pendente'
+                          : 'Dar baixa neste mês',
+                      icon: Icon(
+                        e['status'] == 'settled'
+                            ? Icons.check_circle
+                            : Icons.radio_button_unchecked,
+                      ),
+                      onPressed: _busy ? null : () => _toggleEntry(e),
                     ),
-                    onPressed: () => _toggleEntry(e),
-                  ),
+                  if (selection == null)
+                    IconButton(
+                      tooltip: 'Excluir lançamento',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: _busy
+                          ? null
+                          : () => _removeRecord('entries', e),
+                    ),
                 ],
               ),
             ),
@@ -597,6 +813,8 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
 
   List<Widget> _cards() {
     final cards = records(_ledger, 'cards');
+    final selection = _deletionSelection;
+    final linked = _linkedCardIds();
     final allBills = statements(_ledger);
     final selected = allBills.where((bill) => bill.month == _month);
     final future = allBills.where(
@@ -610,23 +828,33 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           bill.remaining > 0,
     );
     return [
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          FilledButton.tonalIcon(
-            onPressed: () => _edit('cards'),
-            icon: const Icon(Icons.add),
-            label: const Text('Cartão'),
-          ),
-          FilledButton.tonalIcon(
-            onPressed: cards.isEmpty ? null : () => _edit('purchases'),
-            icon: const Icon(Icons.shopping_bag_outlined),
-            label: const Text('Compra no cartão'),
-          ),
-        ],
-      ),
+      if (selection == null)
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () => _edit('cards'),
+              icon: const Icon(Icons.add),
+              label: const Text('Cartão'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: cards.isEmpty ? null : () => _edit('purchases'),
+              icon: const Icon(Icons.shopping_bag_outlined),
+              label: const Text('Compra no cartão'),
+            ),
+          ],
+        ),
       const SizedBox(height: 12),
+      _deletionToolbar('cards', {
+        for (final card in cards)
+          if (!linked.contains(card['id'])) card['id'] as String,
+      }),
+      if (selection != null && cards.any((card) => linked.contains(card['id'])))
+        const Text(
+          'Cartões com compras ou pagamentos vinculados ficam fora da seleção.',
+        ),
+      const SizedBox(height: 8),
       _section('Meus cartões', [
         if (cards.isEmpty)
           const ListTile(
@@ -634,27 +862,53 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           ),
         for (final card in cards)
           ListTile(
-            leading: const Icon(Icons.credit_card),
+            leading: selection == null
+                ? const Icon(Icons.credit_card)
+                : Checkbox(
+                    value: selection.contains(card['id']),
+                    onChanged: _busy || linked.contains(card['id'])
+                        ? null
+                        : (_) => _toggleDeletionSelection(card['id'] as String),
+                    semanticLabel: card['name'] as String,
+                  ),
             title: Text(card['name'] as String),
             subtitle: Text(
               card['closingDay'] == null || card['dueDay'] == null
                   ? 'Toque para configurar fechamento e vencimento'
                   : 'Fecha dia ${card['closingDay']} · Vence dia ${card['dueDay']}',
             ),
-            trailing: Text(
-              card['limit'] == null
-                  ? 'Limite a definir'
-                  : brl(availableLimit(_ledger, card)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  card['limit'] == null
+                      ? 'Limite a definir'
+                      : brl(availableLimit(_ledger, card)),
+                ),
+                if (selection == null)
+                  IconButton(
+                    tooltip: 'Excluir cartão',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: _busy
+                        ? null
+                        : () => _removeRecord('cards', card),
+                  ),
+              ],
             ),
-            onTap: () => _edit('cards', card),
+            onTap: selection == null
+                ? () => _edit('cards', card)
+                : linked.contains(card['id'])
+                ? null
+                : () => _toggleDeletionSelection(card['id'] as String),
           ),
       ]),
-      if (selected.isEmpty)
+      if (selection == null && selected.isEmpty)
         _section('Faturas do mês', [
           const ListTile(title: Text('Nenhuma neste mês.')),
         ]),
-      for (final bill in selected) _bill(bill),
-      if (overdue.isNotEmpty)
+      if (selection == null)
+        for (final bill in selected) _bill(bill),
+      if (selection == null && overdue.isNotEmpty)
         _section('Vencidas de outros meses', [
           for (final bill in overdue)
             ListTile(
@@ -664,7 +918,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
               onTap: () => setState(() => _month = bill.month),
             ),
         ]),
-      if (future.isNotEmpty)
+      if (selection == null && future.isNotEmpty)
         _section('Faturas futuras', [
           for (final bill in future)
             ListTile(
@@ -719,7 +973,13 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
         actions: [
           if (_page != 4)
             IconButton(
-              onPressed: _busy || _loading || _storageError ? null : _import,
+              onPressed:
+                  _busy ||
+                      _loading ||
+                      _storageError ||
+                      _deletionSelection != null
+                  ? null
+                  : _import,
               tooltip: 'Importar planilha',
               icon: const Icon(Icons.upload_file),
             ),
@@ -742,7 +1002,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
               ),
               PopupMenuItem(
                 value: _MenuAction.restoreBackup,
-                enabled: !_busy && !_loading,
+                enabled: !_busy && !_loading && _deletionSelection == null,
                 child: const Text('Restaurar cópia local'),
               ),
             ],
@@ -787,8 +1047,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                     IconButton(
                       tooltip: 'Mês anterior',
                       icon: const Icon(Icons.chevron_left),
-                      onPressed: () =>
-                          setState(() => _month = shiftMonth(_month, -1)),
+                      onPressed: () => _navigate(month: shiftMonth(_month, -1)),
                     ),
                     Text(
                       monthLabel(_month),
@@ -797,8 +1056,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                     IconButton(
                       tooltip: 'Próximo mês',
                       icon: const Icon(Icons.chevron_right),
-                      onPressed: () =>
-                          setState(() => _month = shiftMonth(_month, 1)),
+                      onPressed: () => _navigate(month: shiftMonth(_month, 1)),
                     ),
                   ],
                 ),
@@ -816,7 +1074,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                 ),
               ],
             ),
-      floatingActionButton: _loading || _storageError || _busy || _page == 4
+      floatingActionButton:
+          _loading ||
+              _storageError ||
+              _busy ||
+              _page == 4 ||
+              _deletionSelection != null
           ? null
           : FloatingActionButton.extended(
               onPressed: () => _edit('entries'),
@@ -825,7 +1088,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
             ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _page,
-        onDestinationSelected: (index) => setState(() => _page = index),
+        onDestinationSelected: (index) => _navigate(page: index),
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.dashboard_outlined),
