@@ -73,6 +73,27 @@ void main() {
     },
   );
 
+  test(
+    'preserves installment notation before the amount in single and balance-column PDFs',
+    () {
+      final invoiceRows = readPdfStatement(
+        'Data Descrição Valor\n'
+            '10/10/2026 Notebook parcela 03/10 150,00\n',
+        'parcelas.pdf',
+      );
+      expect(invoiceRows.single.description, 'Notebook parcela 03/10');
+      expect(invoiceRows.single.cents, 15000);
+
+      final accountRows = readPdfStatement(
+        'Data Descrição Valor Saldo\n'
+            '10/10/2026 Parcelamento 03/10 150,00 1.200,00\n',
+        'parcelas-com-saldo.pdf',
+      );
+      expect(accountRows.single.description, 'Parcelamento 03/10');
+      expect(accountRows.single.cents, 15000);
+    },
+  );
+
   test('accepts an explicit negative sign before the BRL marker', () {
     final rows = readPdfStatement(
       'Data Descrição Valor\n'

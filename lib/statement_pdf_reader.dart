@@ -166,7 +166,7 @@ String _parseDate(String value, String fileName, int line) {
 List<_MoneyToken> _moneyTokens(String text) {
   final tokens = <_MoneyToken>[];
   final pattern = RegExp(
-    r'([+-]\s*)?(R\$\s*)?([+-]?\s*\(?\d[\d. ]*(?:,\d{2}|\.\d{2})?\)?)(?:\s*(DB|CR|D|C)\b)?',
+    r'(?<![\d/])([+-]\s*)?(R\$\s*)?([+-]?\s*\(?\d[\d. ]*(?:,\d{2}|\.\d{2})?\)?)(?:\s*(DB|CR|D|C)\b)?',
     caseSensitive: false,
   );
   for (final match in pattern.allMatches(text)) {
