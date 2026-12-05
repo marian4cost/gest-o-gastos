@@ -55,3 +55,11 @@ Para verificar o Android conectado, use `adb devices -l`. O código da versão w
 No desenvolvimento local, mantenha `android/key.properties` e o keystore correspondente fora do Git e com acesso restrito. As propriedades esperadas são `storeFile` (caminho relativo à pasta `android`), `storePassword`, `keyAlias` e `keyPassword`. Use a mesma chave de assinatura em cada versão oficial e faça uma cópia de segurança dela em armazenamento local protegido.
 
 Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com `flutter build apk --release` e publique o binário como `gestao-gastos-android.apk` em uma release estável do GitHub. A tag deve seguir `vMAIOR.MENOR.CORREÇÃO`. O atualizador valida o SHA-256 publicado para o arquivo e valida o identificador, a assinatura e o código da versão do APK antes de abrir o instalador do Android.
+
+Gere também o manifesto com Python 3.11 ou superior e anexe os dois arquivos ao mesmo rascunho antes de publicar a release estável mais recente.
+
+```sh
+python3 tool/generate_update_manifest.py v2.2.3 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
+```
+
+O atualizador lê `gestao-gastos-update.json` do download direto da release mais recente. Esse arquivo contém somente a tag, as notas, o nome, o tamanho e o SHA-256 do APK. Se o arquivo estiver ausente, o app consulta a API REST para manter a compatibilidade com releases anteriores.
