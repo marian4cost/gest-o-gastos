@@ -9,3 +9,5 @@ android/.kotlin/
 .env
 .env.*
 .pluggy-local/
+__pycache__/
+/local_pluggy/
