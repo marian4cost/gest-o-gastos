@@ -12,6 +12,9 @@ Execute `flutter analyze` e `flutter test`. A suíte cobre leitura de XLSX, linh
 | Pagamento de fatura | Inclua um pagamento de R$ 30,00 identificado pelo cartão e pelo mês. A fatura de R$ 33,34 fica com saldo de R$ 3,34. O caixa registra os R$ 30,00 e o orçamento registra a parcela uma única vez. |
 | Linha ambígua ou incompleta | Um pagamento sem cartão e uma compra com meses conflitantes aparecem em revisão. Nenhum deles entra nos totais. |
 | Reimportação | Reabra o XLSX que acabou de ser importado. A confirmação deve ficar desativada quando todos os itens já existem ou estão em revisão. |
+| Extrato de conta | Em **Extratos**, abra um OFX ou CSV fictício com uma entrada, uma saída e um pagamento de fatura. Escolha um intervalo dentro das datas do arquivo. Confira os valores e confirme. Datas fora do intervalo e o pagamento de fatura identificado não entram no orçamento. |
+| Extrato de fatura | Cadastre um cartão manualmente, abra o arquivo da fatura e selecione o cartão, o vencimento e o sinal usado para compras. Confira a prévia e confirme uma compra. Ela deve aparecer somente na fatura escolhida, sem gerar parcelas futuras por conta própria. |
+| Reimportação do extrato | Abra novamente o mesmo extrato. As movimentações já salvas devem aparecer como possíveis duplicatas, com a confirmação desativada se nada novo estiver selecionado. |
 | Persistência | Feche e reabra o app. Confira lançamentos, cartão, faturas e baixa. Depois repita após instalar um APK com código de versão maior, mesmo identificador e mesma assinatura. |
 | Cópia local | Exporte os registros da instalação de teste para arquivo JSON local. Abra a cópia na instalação oficial. Cancele a primeira prévia de restauração e confira que nada mudou. Depois confirme e compare os registros. |
 | Gráficos | Confira receitas e despesas dos últimos seis meses e toque em um mês. O orçamento muda para o mês escolhido. Com o app vazio, o gráfico apresenta o estado sem lançamentos. |

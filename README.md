@@ -21,6 +21,15 @@ A instalação oficial usa o identificador `com.marianacosta.gastos.app` e pode 
 
 A importação lê as abas de meses e a área de cartões. Abas de modelo, investimentos e proventos ficam fora. O importador trata as linhas 1/N como partes de uma única compra quando o valor, a numeração e o mês são compatíveis. Compras em parcelas entram no orçamento pelo vencimento. Pagamentos identificados com fatura compatível entram apenas no caixa, na data informada. Linhas sem evidência suficiente aparecem na prévia com o motivo pelo qual ficaram de fora.
 
+## Importar extrato
+
+1. Exporte o período desejado pelo app ou site do banco em **OFX** ou **CSV**. Para CSV, inclua data, descrição e valor, com valores assinados ou uma indicação de débito e crédito.
+2. Em **Extratos → Escolher extrato**, abra o arquivo. Ajuste as datas se quiser importar só uma parte. Para CSV, informe se o arquivo é de conta bancária ou fatura de cartão.
+3. Para faturas, escolha o cartão que você já cadastrou, o mês de vencimento e o sinal usado para compras. Cada compra é registrada pelo valor que apareceu nessa fatura. O app não cria parcelas futuras com base apenas no extrato.
+4. Confira a prévia e confirme só os lançamentos que deseja guardar. Duplicatas reconhecidas, pagamentos de fatura identificados no extrato da conta e linhas que exigem revisão ficam fora. Registre a baixa de um pagamento pelo cartão correspondente.
+
+O app lê o arquivo e grava os lançamentos no aparelho. No caso de CSV sem identificação de origem, o app compara data, descrição e valor para evitar duplicatas. Importar o mesmo arquivo novamente não gera novos lançamentos.
+
 ## Acompanhar gastos
 
 - **Resumo** apresenta orçamento, caixa, participação das categorias nos gastos e um gráfico de receitas e despesas dos últimos seis meses. Toque em um mês no gráfico para consultar o detalhe.
