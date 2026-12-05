@@ -37,7 +37,7 @@ O app lê o arquivo e grava os lançamentos no aparelho. Para PDF, o extrato pre
 - **Cartões** reúne compras parceladas, próxima fatura, saldo em aberto e pagamentos parciais.
 - **Análise** mostra maiores categorias, variações mensais quando há base para comparar, cobranças repetidas e compromissos futuros. A classificação local usa regras para descrições reconhecidas.
 
-O app trabalha com lançamentos inseridos ou importados. A versão web anterior mantinha seus dados no navegador e o Android usa um armazenamento separado. A conexão bancária está descrita como [proposta de integração Open Finance](docs/open-finance.md).
+O app trabalha com lançamentos inseridos ou importados de arquivos. A versão web anterior mantinha seus dados no navegador e o Android usa um armazenamento separado.
 
 ## Desenvolvimento Android
 

@@ -5,3 +5,7 @@ node_modules/
 build/
 android/.kotlin/
 *.iml
+
+.env
+.env.*
+.pluggy-local/
