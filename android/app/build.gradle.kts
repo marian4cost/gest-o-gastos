@@ -6,6 +6,10 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+dependencies {
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+}
+
 val releaseKey = Properties().apply {
     val config = rootProject.file("key.properties")
     if (config.isFile) config.inputStream().use(::load)

@@ -8,6 +8,10 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -16,6 +20,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.Writer
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -191,12 +196,17 @@ class MainActivity : FlutterActivity() {
             try {
                 val name = documentName(uri)
                 if (!STATEMENT_EXTENSION.matches(name)) {
-                    throw StatementException("formato", "Selecione um extrato com extensão .OFX ou .CSV.")
+                    throw StatementException("formato", "Selecione um extrato com extensão .OFX, .CSV ou .PDF.")
                 }
                 val bytes = readDocumentBytes(uri)
+                val document = if (name.endsWith(".pdf", ignoreCase = true)) {
+                    mapOf("name" to name, "pdfText" to extractPdfText(bytes))
+                } else {
+                    mapOf("name" to name, "bytes" to bytes)
+                }
                 runOnUiThread {
                     pendingPicker = null
-                    result.success(mapOf("name" to name, "bytes" to bytes))
+                    result.success(document)
                 }
             } catch (error: StatementException) {
                 runOnUiThread {
@@ -208,13 +218,74 @@ class MainActivity : FlutterActivity() {
                     pendingPicker = null
                     result.error("tamanho", error.message, null)
                 }
+            } catch (_: InvalidPasswordException) {
+                runOnUiThread {
+                    pendingPicker = null
+                    result.error("senha", "Este PDF está protegido por senha e não pôde ser lido.", null)
+                }
+            } catch (error: PdfTextLimitException) {
+                runOnUiThread {
+                    pendingPicker = null
+                    result.error("limite_pdf", error.message, null)
+                }
             } catch (_: Exception) {
                 runOnUiThread {
                     pendingPicker = null
-                    result.error("leitura", "Não foi possível ler o extrato selecionado.", null)
+                    result.error("leitura", "Não foi possível ler o extrato ou extrair o texto do PDF.", null)
                 }
             }
         }
+    }
+
+    private fun extractPdfText(bytes: ByteArray): String {
+        PDFBoxResourceLoader.init(applicationContext)
+        PDDocument.load(bytes.inputStream()).use { document ->
+            val pageCount = document.numberOfPages
+            if (pageCount == 0) {
+                throw StatementException("pdf_vazio", "O PDF não contém páginas para leitura.")
+            }
+            if (pageCount > MAX_PDF_PAGES) {
+                throw PdfTextLimitException("O PDF deve ter no máximo $MAX_PDF_PAGES páginas.")
+            }
+
+            val stripper = PDFTextStripper().apply {
+                setSortByPosition(true)
+                setLineSeparator("\n")
+            }
+            val output = BoundedTextWriter(MAX_PDF_TEXT_CHARS)
+            // Um único percurso evita reprocessar as páginas anteriores a cada chamada.
+            stripper.writeText(document, output)
+            val text = output.toString().trim()
+            if (text.isEmpty()) {
+                throw StatementException(
+                    "pdf_sem_texto",
+                    "Não encontrei texto selecionável neste PDF. PDFs digitalizados como imagem não são suportados.",
+                )
+            }
+            return text
+        }
+    }
+
+    private class BoundedTextWriter(private val maxChars: Int) : Writer() {
+        private val text = StringBuilder()
+
+        override fun write(chars: CharArray, offset: Int, length: Int) {
+            if (text.length + length > maxChars) {
+                throw PdfTextLimitException("O PDF excede o limite de $maxChars caracteres de texto.")
+            }
+            text.append(chars, offset, length)
+        }
+
+        override fun write(value: String, offset: Int, length: Int) {
+            if (text.length + length > maxChars) {
+                throw PdfTextLimitException("O PDF excede o limite de $maxChars caracteres de texto.")
+            }
+            text.append(value, offset, offset + length)
+        }
+
+        override fun flush() = Unit
+        override fun close() = Unit
+        override fun toString(): String = text.toString()
     }
 
     private fun readDocumentBytes(uri: Uri): ByteArray =
@@ -560,6 +631,7 @@ class MainActivity : FlutterActivity() {
     private class UpdateException(val code: String, override val message: String) : Exception(message)
     private class StatementException(val code: String, override val message: String) : Exception(message)
     private class DocumentTooLargeException(override val message: String) : Exception(message)
+    private class PdfTextLimitException(override val message: String) : Exception(message)
 
     companion object {
         private const val UPDATES_CHANNEL = "gastos/updates"
@@ -568,6 +640,8 @@ class MainActivity : FlutterActivity() {
         private const val ALLOW_INSTALLS = 32
         private const val PICK_STATEMENT = 33
         private const val MAX_WORKBOOK_SIZE = 10 * 1024 * 1024
+        private const val MAX_PDF_PAGES = 200
+        private const val MAX_PDF_TEXT_CHARS = 500_000
         private const val MAX_APK_SIZE = 200L * 1024 * 1024
         private const val MAX_RESPONSE_SIZE = 2 * 1024 * 1024
         private const val MAX_REDIRECTS = 4
@@ -584,7 +658,7 @@ class MainActivity : FlutterActivity() {
         private const val USER_AGENT = "GestaoDeGastos-Android"
         private val VERSION_TAG = Regex("""^v\d+\.\d+\.\d+$""")
         private val SHA256 = Regex("""^[a-fA-F0-9]{64}$""")
-        private val STATEMENT_EXTENSION = Regex("""(?i)^.+\.(ofx|csv)$""")
+        private val STATEMENT_EXTENSION = Regex("""(?i)^.+\.(ofx|csv|pdf)$""")
         private val RELEASE_ASSET_HOSTS = setOf("githubusercontent.com")
     }
 }
