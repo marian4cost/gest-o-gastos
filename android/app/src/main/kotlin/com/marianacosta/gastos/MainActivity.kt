@@ -31,7 +31,6 @@ class MainActivity : FlutterActivity() {
     private val localBackup by lazy { LocalBackup(this) }
     private var pendingPicker: MethodChannel.Result? = null
     private var pendingInstaller: MethodChannel.Result? = null
-    private var pendingInstallFile: File? = null
     private var progressSink: EventChannel.EventSink? = null
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -85,24 +84,13 @@ class MainActivity : FlutterActivity() {
                             val tag = call.argument<String>("tag")
                             if (tag == null || !VERSION_TAG.matches(tag)) {
                                 result.error("release", "Versão de atualização inválida.", null)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                requestInstallPermission(result)
                             } else {
                                 pendingInstaller = result
-                                executor.execute {
-                                    try {
-                                        val file = downloadAndVerify(tag)
-                                        runOnUiThread { askToInstall(file) }
-                                    } catch (error: UpdateException) {
-                                        runOnUiThread {
-                                            pendingInstaller = null
-                                            result.error(error.code, error.message, null)
-                                        }
-                                    } catch (_: Exception) {
-                                        runOnUiThread {
-                                            pendingInstaller = null
-                                            result.error("download", "Não foi possível baixar a atualização.", null)
-                                        }
-                                    }
-                                }
+                                beginDownload(tag, result)
                             }
                         }
                     }
@@ -140,23 +128,6 @@ class MainActivity : FlutterActivity() {
         when (requestCode) {
             PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)
             PICK_STATEMENT -> readSelectedStatement(resultCode, data)
-            ALLOW_INSTALLS -> {
-                val result = pendingInstaller ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
-                    val file = pendingInstallFile
-                    if (file == null) {
-                        pendingInstaller = null
-                        result.error("install", "O arquivo atualizado não está disponível.", null)
-                    } else {
-                        launchInstaller(file)
-                    }
-                } else {
-                    pendingInstaller = null
-                    pendingInstallFile?.delete()
-                    pendingInstallFile = null
-                    result.error("permission", "O Android não autorizou a instalação pelo app.", null)
-                }
-            }
         }
     }
 
@@ -494,21 +465,46 @@ class MainActivity : FlutterActivity() {
     private fun askToInstall(file: File) {
         val result = pendingInstaller ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            pendingInstallFile = file
-            try {
-                startActivityForResult(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
-                    ALLOW_INSTALLS,
-                )
-            } catch (_: Exception) {
-                pendingInstaller = null
-                pendingInstallFile = null
-                file.delete()
-                result.error("permission", "Abra as configurações do Android para permitir atualizações pelo app.", null)
-            }
+            pendingInstaller = null
+            file.delete()
+            result.error("permission", "A permissão de instalação foi removida durante o download. Tente novamente.", null)
             return
         }
         launchInstaller(file)
+    }
+
+    private fun requestInstallPermission(result: MethodChannel.Result) {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+            )
+            result.error(
+                "permission",
+                "Permita a instalação pelo app nas configurações do Android e toque em Atualizar novamente.",
+                null,
+            )
+        } catch (_: Exception) {
+            result.error("permission", "Abra as configurações do Android para permitir atualizações pelo app.", null)
+        }
+    }
+
+    private fun beginDownload(tag: String, result: MethodChannel.Result) {
+        executor.execute {
+            try {
+                val file = downloadAndVerify(tag)
+                runOnUiThread { askToInstall(file) }
+            } catch (error: UpdateException) {
+                runOnUiThread {
+                    pendingInstaller = null
+                    result.error(error.code, error.message, null)
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    pendingInstaller = null
+                    result.error("download", "Não foi possível baixar a atualização.", null)
+                }
+            }
+        }
     }
 
     private fun launchInstaller(file: File) {
@@ -521,11 +517,9 @@ class MainActivity : FlutterActivity() {
             }
             startActivity(installer)
             pendingInstaller = null
-            pendingInstallFile = null
             result.success(null)
         } catch (_: Exception) {
             pendingInstaller = null
-            pendingInstallFile = null
             file.delete()
             result.error("installer", "O Android não conseguiu abrir o instalador do APK.", null)
         }
@@ -637,7 +631,6 @@ class MainActivity : FlutterActivity() {
         private const val UPDATES_CHANNEL = "gastos/updates"
         private const val UPDATE_PROGRESS = "gastos/updates/progress"
         private const val PICK_WORKBOOK = 31
-        private const val ALLOW_INSTALLS = 32
         private const val PICK_STATEMENT = 33
         private const val MAX_WORKBOOK_SIZE = 10 * 1024 * 1024
         private const val MAX_PDF_PAGES = 200
