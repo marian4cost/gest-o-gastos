@@ -291,8 +291,7 @@ class MainActivity : FlutterActivity() {
 
     private fun latestUpdate(): Map<String, Any>? {
         if (packageName != OFFICIAL_PACKAGE) return null
-        val response = request(URL(LATEST_RELEASE_API), setOf(API_HOST))
-        val json = JSONObject(response.toString(Charsets.UTF_8))
+        val json = latestReleaseMetadata()
         if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
         val tag = json.optString("tag_name")
         if (!VERSION_TAG.matches(tag)) {
@@ -330,8 +329,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun downloadAndVerify(tag: String): File {
-        val metadata = request(URL("$RELEASES_API/tags/$tag"), setOf(API_HOST))
-        val release = JSONObject(metadata.toString(Charsets.UTF_8))
+        val release = releaseMetadataForTag(tag)
         if (release.optBoolean("draft") || release.optBoolean("prerelease") ||
             release.optString("tag_name") != tag) {
             throw UpdateException("release", "A release não está publicada como versão estável.")
@@ -394,6 +392,72 @@ class MainActivity : FlutterActivity() {
             file.delete()
             throw error
         }
+    }
+
+    private fun latestReleaseMetadata(): JSONObject {
+        val manifest = requestOptional(URL(LATEST_MANIFEST_URL), RELEASE_METADATA_HOSTS)
+        if (manifest != null) return releaseFromManifest(manifest)
+        val response = request(URL(LATEST_RELEASE_API), setOf(API_HOST))
+        return JSONObject(response.toString(Charsets.UTF_8))
+    }
+
+    private fun releaseMetadataForTag(tag: String): JSONObject {
+        val manifest = requestOptional(URL(LATEST_MANIFEST_URL), RELEASE_METADATA_HOSTS)
+        if (manifest != null) {
+            val release = releaseFromManifest(manifest)
+            if (release.optString("tag_name") != tag) {
+                throw UpdateException("release", "A versão disponível mudou. Verifique atualizações novamente.")
+            }
+            return release
+        }
+        val metadata = request(URL("$RELEASES_API/tags/$tag"), setOf(API_HOST))
+        return JSONObject(metadata.toString(Charsets.UTF_8))
+    }
+
+    private fun releaseFromManifest(bytes: ByteArray): JSONObject {
+        val manifest = try {
+            JSONObject(bytes.toString(Charsets.UTF_8))
+        } catch (_: org.json.JSONException) {
+            throw UpdateException("manifest", "O manifesto da atualização está malformado.")
+        }
+        val tag = manifest.optString("tag")
+        if (manifest.optString("format") != UPDATE_MANIFEST_FORMAT ||
+            manifest.opt("version") != UPDATE_MANIFEST_VERSION ||
+            !VERSION_TAG.matches(tag)) {
+            throw UpdateException("manifest", "O manifesto da atualização não é válido.")
+        }
+        if (manifest.optString("apkName") != APK_NAME) {
+            throw UpdateException("asset", "O manifesto não identifica o APK esperado.")
+        }
+        val sizeValue = manifest.opt("apkSize")
+        if (sizeValue !is Number ||
+            sizeValue.toDouble() != sizeValue.toLong().toDouble() ||
+            sizeValue.toLong() <= 0 || sizeValue.toLong() > MAX_APK_SIZE) {
+            throw UpdateException("size", "O tamanho do APK do manifesto é inválido.")
+        }
+        val digest = manifest.optString("apkSha256")
+        if (!SHA256.matches(digest)) {
+            throw UpdateException("digest", "O SHA-256 do APK do manifesto é inválido.")
+        }
+        val notes = manifest.optString("releaseNotes")
+        if (notes.length > MAX_RELEASE_NOTES) {
+            throw UpdateException("manifest", "As notas da atualização são muito grandes.")
+        }
+
+        val assetUrl = "$RELEASE_DOWNLOAD_BASE/$tag/$APK_NAME"
+        return JSONObject()
+            .put("draft", false)
+            .put("prerelease", false)
+            .put("tag_name", tag)
+            .put("html_url", "$RELEASE_TAG_BASE/$tag")
+            .put("body", notes)
+            .put("assets", org.json.JSONArray().put(
+                JSONObject()
+                    .put("name", APK_NAME)
+                    .put("size", sizeValue.toLong())
+                    .put("digest", "sha256:$digest")
+                    .put("browser_download_url", assetUrl),
+            ))
     }
 
     private fun validateAssetUrl(asset: JSONObject, tag: String): URI {
@@ -537,34 +601,74 @@ class MainActivity : FlutterActivity() {
         source.substringBefore('-').substringBefore('+').split('.')
             .map { it.toIntOrNull() ?: 0 }
 
-    private fun request(url: URL, allowedHosts: Set<String>): ByteArray {
-        val connection = openHttps(url, allowedHosts)
+    private fun request(
+        url: URL,
+        allowedHosts: Set<String>,
+        rateLimitSubject: String = "consultas de atualização",
+    ): ByteArray {
+        val connection = openHttps(url, allowedHosts, rateLimitSubject = rateLimitSubject)
         try {
-            if (connection.responseCode == 403 || connection.responseCode == 429) {
-                throw UpdateException("rate_limit", "O GitHub limitou consultas temporariamente. Tente mais tarde.")
-            }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw UpdateException("release", "O GitHub não retornou uma release disponível.")
-            }
-            return connection.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (output.size() + count > MAX_RESPONSE_SIZE) {
-                        throw UpdateException("response", "A resposta da release é muito grande.")
-                    }
-                    output.write(buffer, 0, count)
-                }
-                output.toByteArray()
-            }
+            return readResponse(connection, rateLimitSubject)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun openHttps(initial: URL, allowedHosts: Set<String>): HttpURLConnection {
+    private fun requestOptional(
+        url: URL,
+        allowedHosts: Set<String>,
+        rateLimitSubject: String = "consultas de atualização",
+    ): ByteArray? {
+        val connection = openHttps(
+            url,
+            allowedHosts,
+            allowNotFound = true,
+            rateLimitSubject = rateLimitSubject,
+        )
+        try {
+            if (connection.responseCode == HttpURLConnection.HTTP_NOT_FOUND) return null
+            return readResponse(connection, rateLimitSubject)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun readResponse(
+        connection: HttpURLConnection,
+        rateLimitSubject: String,
+    ): ByteArray {
+        if (connection.responseCode == 403 || connection.responseCode == 429) {
+            throw rateLimitError(rateLimitSubject)
+        }
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+            throw UpdateException("release", "O GitHub não retornou uma release disponível.")
+        }
+        return connection.inputStream.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > MAX_RESPONSE_SIZE) {
+                    throw UpdateException("response", "A resposta da release é muito grande.")
+                }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        }
+    }
+
+    private fun rateLimitError(subject: String) = UpdateException(
+        "rate_limit",
+        "O GitHub limitou $subject temporariamente. Tente mais tarde.",
+    )
+
+    private fun openHttps(
+        initial: URL,
+        allowedHosts: Set<String>,
+        allowNotFound: Boolean = false,
+        rateLimitSubject: String = "o download",
+    ): HttpURLConnection {
         var url = initial
         repeat(MAX_REDIRECTS + 1) { redirect ->
             val allowed = allowedHosts.any { url.host.equals(it, ignoreCase = true) } ||
@@ -591,10 +695,13 @@ class MainActivity : FlutterActivity() {
                 }
                 url = URL(url, location)
             } else {
+                if (status == HttpURLConnection.HTTP_NOT_FOUND && allowNotFound) {
+                    return connection
+                }
                 if (status !in 200..299) {
                     connection.disconnect()
                     if (status == 403 || status == 429) {
-                        throw UpdateException("rate_limit", "O GitHub limitou o download temporariamente.")
+                        throw rateLimitError(rateLimitSubject)
                     }
                     throw UpdateException("download", "O servidor não disponibilizou o APK.")
                 }
@@ -637,21 +744,29 @@ class MainActivity : FlutterActivity() {
         private const val MAX_PDF_TEXT_CHARS = 500_000
         private const val MAX_APK_SIZE = 200L * 1024 * 1024
         private const val MAX_RESPONSE_SIZE = 2 * 1024 * 1024
+        private const val MAX_RELEASE_NOTES = 16 * 1024
         private const val MAX_REDIRECTS = 4
         private const val NETWORK_TIMEOUT = 20_000
         private const val GITHUB_HOST = "github.com"
         private const val API_HOST = "api.github.com"
         private const val REPOSITORY = "marian4cost/gest-o-gastos"
         private const val APK_NAME = "gestao-gastos-android.apk"
+        private const val UPDATE_MANIFEST_NAME = "gestao-gastos-update.json"
+        private const val UPDATE_MANIFEST_FORMAT = "gestao-gastos-update"
+        private const val UPDATE_MANIFEST_VERSION = 1
         private const val OFFICIAL_PACKAGE = "com.marianacosta.gastos.app"
         private const val APK_MIME = "application/vnd.android.package-archive"
         private const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         private const val RELEASES_API = "https://api.github.com/repos/$REPOSITORY/releases"
         private const val LATEST_RELEASE_API = "$RELEASES_API/latest"
+        private const val RELEASE_DOWNLOAD_BASE = "https://github.com/$REPOSITORY/releases/download"
+        private const val RELEASE_TAG_BASE = "https://github.com/$REPOSITORY/releases/tag"
+        private const val LATEST_MANIFEST_URL = "https://github.com/$REPOSITORY/releases/latest/download/$UPDATE_MANIFEST_NAME"
         private const val USER_AGENT = "GestaoDeGastos-Android"
         private val VERSION_TAG = Regex("""^v\d+\.\d+\.\d+$""")
         private val SHA256 = Regex("""^[a-fA-F0-9]{64}$""")
         private val STATEMENT_EXTENSION = Regex("""(?i)^.+\.(ofx|csv|pdf)$""")
         private val RELEASE_ASSET_HOSTS = setOf("githubusercontent.com")
+        private val RELEASE_METADATA_HOSTS = setOf(GITHUB_HOST)
     }
 }
