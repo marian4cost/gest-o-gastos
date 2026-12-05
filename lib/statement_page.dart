@@ -4,10 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'statement_import.dart';
+import 'statement_pdf_reader.dart';
 import 'statement_reader.dart';
 
 List<StatementRow> _parseStatement((Uint8List, String) input) =>
     readStatement(input.$1, input.$2);
+
+List<StatementRow> _parsePdfStatement((String, String) input) =>
+    readPdfStatement(input.$1, input.$2);
 
 class StatementPage extends StatefulWidget {
   const StatementPage({
@@ -62,10 +66,24 @@ class _StatementPageState extends State<StatementPage> {
       if (file == null || !mounted) return;
       final name = file['name'];
       final bytes = file['bytes'];
-      if (name is! String || bytes is! Uint8List) {
+      final pdfText = file['pdfText'];
+      if (name is! String) {
         throw const FormatException('O seletor devolveu um arquivo inválido.');
       }
-      final rows = await compute(_parseStatement, (bytes, name));
+      final extension = name.toLowerCase();
+      final rows = switch ((extension.endsWith('.pdf'), pdfText, bytes)) {
+        (true, final String text, _) => await compute(_parsePdfStatement, (
+          text,
+          name,
+        )),
+        (false, _, final Uint8List content) => await compute(_parseStatement, (
+          content,
+          name,
+        )),
+        _ => throw const FormatException(
+          'O seletor devolveu um arquivo inválido.',
+        ),
+      };
       if (rows.isEmpty) {
         throw const FormatException(
           'Nenhuma movimentação foi encontrada no arquivo.',
@@ -88,9 +106,9 @@ class _StatementPageState extends State<StatementPage> {
         _rows = rows;
         _fileRange = range;
         _range = range;
-        _cardStatement = name.toLowerCase().endsWith('.ofx') ? hasCard : null;
+        _cardStatement = extension.endsWith('.ofx') ? hasCard : null;
         _billMonth = dates.last.substring(0, 7);
-        _positiveCharges = name.toLowerCase().endsWith('.csv');
+        _positiveCharges = extension.endsWith('.csv');
       });
     } on PlatformException catch (error) {
       if (mounted) {
@@ -206,7 +224,7 @@ class _StatementPageState extends State<StatementPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
-                          'Use um arquivo OFX ou CSV do banco. Os dados são lidos e salvos no aparelho.',
+                          'Use um arquivo OFX, CSV ou PDF com texto do banco. Os dados são lidos e salvos no aparelho.',
                         ),
                         const SizedBox(height: 12),
                         FilledButton.tonalIcon(

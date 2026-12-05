@@ -23,12 +23,12 @@ A importação lê as abas de meses e a área de cartões. Abas de modelo, inves
 
 ## Importar extrato
 
-1. Exporte o período desejado pelo app ou site do banco em **OFX** ou **CSV**. Para CSV, inclua data, descrição e valor, com valores assinados ou uma indicação de débito e crédito.
-2. Em **Extratos → Escolher extrato**, abra o arquivo. Ajuste as datas se quiser importar só uma parte. Para CSV, informe se o arquivo é de conta bancária ou fatura de cartão.
+1. Exporte o período desejado pelo app ou site do banco em **OFX**, **CSV** ou **PDF com texto selecionável**. Para CSV, inclua data, descrição e valor, com valores assinados ou uma indicação de débito e crédito.
+2. Em **Extratos → Escolher extrato**, abra o arquivo. Ajuste as datas se quiser importar só uma parte. Para CSV e PDF, informe se o arquivo é de conta bancária ou fatura de cartão.
 3. Para faturas, escolha o cartão que você já cadastrou, o mês de vencimento e o sinal usado para compras. Cada compra é registrada pelo valor que apareceu nessa fatura. O app não cria parcelas futuras com base apenas no extrato.
 4. Confira a prévia e confirme só os lançamentos que deseja guardar. Duplicatas reconhecidas, pagamentos de fatura identificados no extrato da conta e linhas que exigem revisão ficam fora. Registre a baixa de um pagamento pelo cartão correspondente.
 
-O app lê o arquivo e grava os lançamentos no aparelho. No caso de CSV sem identificação de origem, o app compara data, descrição e valor para evitar duplicatas. Importar o mesmo arquivo novamente não gera novos lançamentos.
+O app lê o arquivo e grava os lançamentos no aparelho. Para PDF, o extrato precisa mostrar data completa, descrição e valor de cada movimentação na mesma linha. PDFs digitalizados, protegidos por senha ou com colunas ambíguas exigem uma exportação em OFX ou CSV. No caso de CSV sem identificação de origem, o app compara data, descrição e valor para evitar duplicatas. Importar o mesmo arquivo novamente não gera novos lançamentos.
 
 ## Acompanhar gastos
 
