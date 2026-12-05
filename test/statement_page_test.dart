@@ -76,6 +76,12 @@ void main() {
       await waitFor(
         () => find.textContaining('Farmácia QA').evaluate().isNotEmpty,
       );
+      expect(
+        find.textContaining(
+          '${isPdf ? 'PDF' : 'CSV'} sem conta identificada; confirme possíveis duplicidades de outros extratos.',
+        ),
+        findsNWidgets(3),
+      );
       expect(await prefs.getString('gastos.ledger.v2'), isNull);
       expect(find.textContaining('3 selecionado(s)'), findsOneWidget);
 

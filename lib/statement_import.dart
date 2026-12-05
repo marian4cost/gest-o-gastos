@@ -83,6 +83,7 @@ StatementImportPlan planStatementImport(
   String? cardId,
   String? billMonth,
   bool positiveCardCharges = false,
+  String? sourceName,
 }) {
   _validatePeriod(from, to);
   _validateLedgerCollections(ledger);
@@ -130,6 +131,13 @@ StatementImportPlan planStatementImport(
       periodRows.add(row);
     }
   }
+
+  final sourceFormat = switch (sourceName?.toLowerCase().split('.').last) {
+    'csv' => 'CSV',
+    'pdf' => 'PDF',
+    'ofx' => 'OFX',
+    _ => 'Extrato',
+  };
 
   for (final row in periodRows) {
     final description = row.description.trim();
@@ -346,7 +354,7 @@ StatementImportPlan planStatementImport(
         note: accountAmbiguous
             ? 'Há lançamento manual igual sem conta identificada. Confira se é desta conta antes de importar.'
             : row.accountKey == null
-            ? 'CSV sem conta identificada; confirme possíveis duplicidades de outros extratos.'
+            ? '$sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.'
             : 'Lançamento liquidado importado do extrato.',
         selectable: !accountAmbiguous,
         record: accountAmbiguous

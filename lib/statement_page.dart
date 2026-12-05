@@ -197,6 +197,7 @@ class _StatementPageState extends State<StatementPage> {
           cardId: _cardStatement == true ? cardId : null,
           billMonth: _cardStatement == true ? _billMonth : null,
           positiveCardCharges: _positiveCharges,
+          sourceName: _fileName,
         );
       } on FormatException catch (error) {
         optionError = error.message;
