@@ -1,0 +1,420 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+
+import 'statement_import.dart';
+import 'statement_reader.dart';
+
+List<StatementRow> _parseStatement((Uint8List, String) input) =>
+    readStatement(input.$1, input.$2);
+
+class StatementPage extends StatefulWidget {
+  const StatementPage({
+    super.key,
+    required this.ledger,
+    required this.referenceMonth,
+    required this.onSave,
+  });
+
+  final Map<String, dynamic> ledger;
+  final String referenceMonth;
+  final Future<void> Function(Map<String, dynamic>) onSave;
+
+  @override
+  State<StatementPage> createState() => _StatementPageState();
+}
+
+class _StatementPageState extends State<StatementPage> {
+  static const _picker = MethodChannel('gastos/documentos');
+  final _date = DateFormat('yyyy-MM-dd');
+  final _day = DateFormat('dd/MM/yyyy');
+  final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: r'R$');
+  List<StatementRow>? _rows;
+  String? _fileName;
+  DateTimeRange? _fileRange;
+  DateTimeRange? _range;
+  bool? _cardStatement;
+  bool _positiveCharges = false;
+  bool _busy = false;
+  String? _cardId;
+  String? _billMonth;
+  String? _error;
+  final Set<String> _excluded = {};
+
+  void _changeOptions(VoidCallback change) {
+    setState(() {
+      change();
+      _excluded.clear();
+      _error = null;
+    });
+  }
+
+  Future<void> _readFile() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final file = await _picker.invokeMapMethod<String, dynamic>(
+        'openStatement',
+      );
+      if (file == null || !mounted) return;
+      final name = file['name'];
+      final bytes = file['bytes'];
+      if (name is! String || bytes is! Uint8List) {
+        throw const FormatException('O seletor devolveu um arquivo inválido.');
+      }
+      final rows = await compute(_parseStatement, (bytes, name));
+      if (rows.isEmpty) {
+        throw const FormatException(
+          'Nenhuma movimentação foi encontrada no arquivo.',
+        );
+      }
+      final hasCard = rows.any((row) => row.isCreditCard);
+      if (hasCard && rows.any((row) => !row.isCreditCard)) {
+        throw const FormatException(
+          'O arquivo reúne movimentações de conta e cartão. Exporte os extratos separadamente.',
+        );
+      }
+      final dates = rows.map((row) => row.date).toList()..sort();
+      final range = DateTimeRange(
+        start: DateTime.parse(dates.first),
+        end: DateTime.parse(dates.last),
+      );
+      if (!mounted) return;
+      _changeOptions(() {
+        _fileName = name;
+        _rows = rows;
+        _fileRange = range;
+        _range = range;
+        _cardStatement = name.toLowerCase().endsWith('.ofx') ? hasCard : null;
+        _billMonth = dates.last.substring(0, 7);
+        _positiveCharges = name.toLowerCase().endsWith('.csv');
+      });
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error.message ?? 'O arquivo não pôde ser aberto.',
+        );
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Não foi possível interpretar o extrato.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pickRange() async {
+    final available = _fileRange!;
+    final selection = await showDateRangePicker(
+      context: context,
+      firstDate: available.start,
+      lastDate: available.end,
+      initialDateRange: _range,
+      helpText: 'Período para importar',
+    );
+    if (selection != null && mounted) _changeOptions(() => _range = selection);
+  }
+
+  Future<void> _confirm(StatementImportPlan plan, Set<String> selected) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(plan.apply(selected));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${selected.length} lançamento(s) importado(s).'),
+        ),
+      );
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Não foi possível salvar. Os registros atuais foram preservados.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    final range = _range;
+    final cards = (widget.ledger['cards'] as List).cast<Map<String, dynamic>>();
+    final cardId = cards.any((card) => card['id'] == _cardId) ? _cardId : null;
+    final months = {
+      ?_billMonth,
+      widget.referenceMonth,
+      for (final row in rows ?? const <StatementRow>[])
+        row.date.substring(0, 7),
+      if (range != null)
+        DateFormat(
+          'yyyy-MM',
+        ).format(DateTime(range.end.year, range.end.month + 1)),
+    }.toList()..sort();
+    StatementImportPlan? plan;
+    String? optionError;
+    if (rows != null &&
+        range != null &&
+        (_cardStatement == false ||
+            _cardStatement == true && cardId != null && _billMonth != null)) {
+      try {
+        plan = planStatementImport(
+          rows,
+          widget.ledger,
+          from: _date.format(range.start),
+          to: _date.format(range.end),
+          cardId: _cardStatement == true ? cardId : null,
+          billMonth: _cardStatement == true ? _billMonth : null,
+          positiveCardCharges: _positiveCharges,
+        );
+      } on FormatException catch (error) {
+        optionError = error.message;
+      }
+    }
+    final selected = {
+      for (final item in plan?.items ?? const <StatementImportItem>[])
+        if (item.selectable && !_excluded.contains(item.id)) item.id,
+    };
+    final activePlan = plan;
+    final message = _error ?? optionError;
+
+    return SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_busy) const LinearProgressIndicator(),
+          Expanded(
+            child: CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'Use um arquivo OFX ou CSV do banco. Os dados são lidos e salvos no aparelho.',
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.tonalIcon(
+                          onPressed: _busy ? null : _readFile,
+                          icon: const Icon(Icons.upload_file),
+                          label: Text(
+                            rows == null
+                                ? 'Escolher extrato'
+                                : 'Trocar arquivo',
+                          ),
+                        ),
+                        if (_fileName case final name?)
+                          Text(
+                            name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        if (range != null) ...[
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed:
+                                _busy || _fileRange?.duration == Duration.zero
+                                ? null
+                                : _pickRange,
+                            icon: const Icon(Icons.date_range_outlined),
+                            label: Text(
+                              '${_day.format(range.start)} a ${_day.format(range.end)}',
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<bool>(
+                            key: ValueKey(_cardStatement),
+                            initialValue: _cardStatement,
+                            decoration: const InputDecoration(
+                              labelText: 'Tipo de extrato',
+                              border: OutlineInputBorder(),
+                            ),
+                            hint: const Text('Escolha conta ou fatura'),
+                            items: const [
+                              DropdownMenuItem(
+                                value: false,
+                                child: Text('Conta bancária'),
+                              ),
+                              DropdownMenuItem(
+                                value: true,
+                                child: Text('Fatura de cartão'),
+                              ),
+                            ],
+                            onChanged: _busy
+                                ? null
+                                : (value) {
+                                    if (value != null) {
+                                      _changeOptions(
+                                        () => _cardStatement = value,
+                                      );
+                                    }
+                                  },
+                          ),
+                          if (_cardStatement == true) ...[
+                            const SizedBox(height: 12),
+                            if (cards.isEmpty)
+                              const Text(
+                                'Cadastre o cartão na aba Cartões antes de importar a fatura.',
+                              ),
+                            if (cards.isNotEmpty)
+                              DropdownButtonFormField<String>(
+                                initialValue: cardId,
+                                decoration: const InputDecoration(
+                                  labelText: 'Cartão cadastrado',
+                                  border: OutlineInputBorder(),
+                                ),
+                                isExpanded: true,
+                                items: [
+                                  for (final card in cards)
+                                    DropdownMenuItem(
+                                      value: card['id'] as String,
+                                      child: Text(
+                                        card['name'] as String,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                ],
+                                onChanged: _busy
+                                    ? null
+                                    : (id) =>
+                                          _changeOptions(() => _cardId = id),
+                              ),
+                            const SizedBox(height: 12),
+                            DropdownButtonFormField<String>(
+                              key: ValueKey(_billMonth),
+                              initialValue: _billMonth,
+                              decoration: const InputDecoration(
+                                labelText: 'Mês de vencimento da fatura',
+                                border: OutlineInputBorder(),
+                              ),
+                              items: [
+                                for (final month in months)
+                                  DropdownMenuItem(
+                                    value: month,
+                                    child: Text(
+                                      DateFormat.yMMMM(
+                                        'pt_BR',
+                                      ).format(DateTime.parse('$month-01')),
+                                    ),
+                                  ),
+                              ],
+                              onChanged: _busy
+                                  ? null
+                                  : (month) => _changeOptions(
+                                      () => _billMonth = month,
+                                    ),
+                            ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Compras aparecem como valores positivos',
+                              ),
+                              subtitle: const Text(
+                                'Confira o sinal de uma compra no arquivo antes de confirmar.',
+                              ),
+                              value: _positiveCharges,
+                              onChanged: _busy
+                                  ? null
+                                  : (value) => _changeOptions(
+                                      () => _positiveCharges = value,
+                                    ),
+                            ),
+                          ],
+                        ],
+                        if (message != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(message),
+                            ),
+                          ),
+                        if (plan != null) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            '${selected.length} selecionado(s) · ${plan.items.where((item) => !item.selectable).length} fora da importação',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          if (plan.outsidePeriod > 0)
+                            Text(
+                              '${plan.outsidePeriod} movimentação(ões) fora do período selecionado.',
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (plan != null)
+                  SliverList.builder(
+                    itemCount: plan.items.length,
+                    itemBuilder: (context, index) {
+                      final item = plan!.items[index];
+                      final value = _currency.format(item.cents.abs() / 100);
+                      final title = '${item.description} · $value';
+                      final detail = [
+                        _day.format(DateTime.parse(item.date)),
+                        switch (item.kind) {
+                          'income' => 'Entrada',
+                          'expense' => 'Saída',
+                          'purchase' => 'Compra na fatura',
+                          'duplicate' => 'Possível duplicata',
+                          _ => 'Revisar',
+                        },
+                        item.note,
+                      ].where((part) => part.isNotEmpty).join(' · ');
+                      return item.selectable
+                          ? CheckboxListTile(
+                              controlAffinity: ListTileControlAffinity.leading,
+                              value: selected.contains(item.id),
+                              title: Text(title),
+                              subtitle: Text(detail),
+                              onChanged: _busy
+                                  ? null
+                                  : (checked) => setState(() {
+                                      if (checked == true) {
+                                        _excluded.remove(item.id);
+                                      } else {
+                                        _excluded.add(item.id);
+                                      }
+                                    }),
+                            )
+                          : ListTile(
+                              leading: const Icon(Icons.info_outline),
+                              title: Text(title),
+                              subtitle: Text(detail),
+                            );
+                    },
+                  ),
+              ],
+            ),
+          ),
+          if (activePlan != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: FilledButton(
+                onPressed: _busy || selected.isEmpty
+                    ? null
+                    : () => _confirm(activePlan, selected),
+                child: const Text('Confirmar importação'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

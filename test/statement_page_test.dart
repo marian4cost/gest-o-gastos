@@ -1,0 +1,85 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gestao_gastos/main.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+void main() {
+  testWidgets('opens the Extratos tab and saves only reviewed movements', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(480, 1050));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    final prefs = SharedPreferencesAsync();
+    const documents = MethodChannel('gastos/documentos');
+    const updates = MethodChannel('gastos/updates');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(updates, (_) async => null);
+    messenger.setMockMethodCallHandler(documents, (call) async {
+      expect(call.method, 'openStatement');
+      return {
+        'name': 'extrato-teste.csv',
+        'bytes': Uint8List.fromList(
+          utf8.encode(
+            'Data;Descrição;Valor\n05/11/2026;Salário QA;1000,00\n'
+            '06/11/2026;Mercado QA;-40,00\n07/11/2026;Farmácia QA;-22,00\n',
+          ),
+        ),
+      };
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documents, null);
+      messenger.setMockMethodCallHandler(updates, null);
+    });
+
+    Future<void> waitFor(bool Function() done) async {
+      for (var i = 0; i < 40 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(done(), isTrue);
+    }
+
+    await tester.pumpWidget(const ExpensesApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Extratos'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('Escolher extrato')));
+    await waitFor(
+      () => find.text('Escolha conta ou fatura').evaluate().isNotEmpty,
+    );
+    await tester.tap(find.byType(DropdownButtonFormField<bool>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Conta bancária').hitTestable().last);
+    await waitFor(
+      () => find.textContaining('Farmácia QA').evaluate().isNotEmpty,
+    );
+    expect(await prefs.getString('gastos.ledger.v2'), isNull);
+    expect(find.textContaining('3 selecionado(s)'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Farmácia QA'));
+    await tester.pump();
+    expect(find.textContaining('2 selecionado(s)'), findsOneWidget);
+    await tester.tap(find.text('Confirmar importação'));
+    await waitFor(
+      () => find.text('2 lançamento(s) importado(s).').evaluate().isNotEmpty,
+    );
+    final stored =
+        jsonDecode((await prefs.getString('gastos.ledger.v2'))!) as Map;
+    final entries = (stored['entries'] as List).cast<Map>();
+    expect(entries.map((entry) => entry['kind']), ['income', 'expense']);
+    expect(entries.map((entry) => entry['amount']), [100000, 4000]);
+    expect(find.textContaining('0 selecionado(s)'), findsOneWidget);
+  });
+}

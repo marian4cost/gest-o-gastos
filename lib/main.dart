@@ -15,6 +15,7 @@ import 'finance.dart';
 import 'import_plan.dart';
 import 'local_backup.dart';
 import 'sheet_reader.dart';
+import 'statement_page.dart';
 
 typedef Record = Map<String, dynamic>;
 final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
@@ -690,10 +691,8 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       _section('Dados monitorados', [
         const ListTile(
           leading: Icon(Icons.description_outlined),
-          title: Text('Planilhas e lançamentos locais'),
-          subtitle: Text(
-            'A análise usa os registros salvos no celular. A sincronização por Open Finance ainda está indisponível.',
-          ),
+          title: Text('Planilhas, extratos e lançamentos manuais'),
+          subtitle: Text('A análise usa os lançamentos salvos no aparelho.'),
         ),
       ]),
     ];
@@ -706,16 +705,18 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       'Lançamentos',
       'Cartões e faturas',
       'Análise',
+      'Extratos',
     ];
     return Scaffold(
       appBar: AppBar(
         title: Text(labels[_page]),
         actions: [
-          IconButton(
-            onPressed: _busy || _loading || _storageError ? null : _import,
-            tooltip: 'Importar planilha',
-            icon: const Icon(Icons.upload_file),
-          ),
+          if (_page != 4)
+            IconButton(
+              onPressed: _busy || _loading || _storageError ? null : _import,
+              tooltip: 'Importar planilha',
+              icon: const Icon(Icons.upload_file),
+            ),
           PopupMenuButton<_MenuAction>(
             tooltip: 'Configurações',
             onSelected: (action) => unawaited(_handleMenu(action)),
@@ -746,6 +747,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           ? const Center(child: CircularProgressIndicator())
           : _storageError
           ? const Center(child: Text('Não foi possível abrir os dados salvos.'))
+          : _page == 4
+          ? StatementPage(
+              ledger: _ledger,
+              referenceMonth: _month,
+              onSave: _save,
+            )
           : Column(
               children: [
                 if (_busy) const LinearProgressIndicator(),
@@ -803,7 +810,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                 ),
               ],
             ),
-      floatingActionButton: _loading || _storageError || _busy
+      floatingActionButton: _loading || _storageError || _busy || _page == 4
           ? null
           : FloatingActionButton.extended(
               onPressed: () => _edit('entries'),
@@ -829,6 +836,10 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           NavigationDestination(
             icon: Icon(Icons.insights_outlined),
             label: 'Análise',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.request_page_outlined),
+            label: 'Extratos',
           ),
         ],
       ),
