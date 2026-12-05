@@ -162,6 +162,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       if (manual && release == null) {
         _notice('Você já está na versão mais recente.');
       }
+    } on PlatformException catch (error) {
+      if (manual) {
+        _notice(
+          error.message ?? 'Não foi possível consultar as versões do GitHub.',
+        );
+      }
     } on FormatException catch (error) {
       if (manual) _notice(error.message);
     } catch (_) {

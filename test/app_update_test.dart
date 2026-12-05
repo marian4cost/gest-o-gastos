@@ -1,6 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gestao_gastos/app_update.dart';
+import 'package:gestao_gastos/main.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -64,6 +69,34 @@ void main() {
     expect(calls.single.method, 'install');
     expect(calls.single.arguments, {'tag': 'v2.1.0'});
   });
+
+  const updateErrors = {
+    'network': 'Não foi possível verificar atualizações.',
+    'rate_limit':
+        'O GitHub limitou consultas temporariamente. Tente mais tarde.',
+  };
+  for (final error in updateErrors.entries) {
+    testWidgets('shows the native ${error.key} update error', (tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(methods, (call) async {
+        calls.add(call.method);
+        throw PlatformException(code: error.key, message: error.value);
+      });
+      await tester.pumpWidget(const ExpensesApp());
+      await tester.pumpAndSettle();
+      expect(find.text(error.value), findsNothing);
+
+      await tester.tap(find.byTooltip('Configurações'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verificar atualização'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(error.value), findsOneWidget);
+      expect(calls, ['check', 'check']);
+    });
+  }
 
   test('platform errors from the verified installer are propagated', () async {
     messenger.setMockMethodCallHandler(methods, (call) async {
