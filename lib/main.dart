@@ -635,12 +635,19 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     }
   }
 
-  Widget _stat(String title, int cents, [String? detail]) => ListTile(
-    title: Text(title),
-    subtitle: detail == null ? null : Text(detail),
-    trailing: Text(
-      brl(cents),
-      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+  Widget _stat(String title, int cents, [String? detail]) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.bodyMedium),
+        const SizedBox(height: 6),
+        Text(brl(cents), style: Theme.of(context).textTheme.headlineMedium),
+        if (detail != null) ...[
+          const SizedBox(height: 6),
+          Text(detail, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ],
     ),
   );
 
@@ -697,15 +704,30 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                       semanticLabel: e['description'] as String,
                     ),
               title: Text(e['description'] as String),
-              subtitle: Text(
-                [
-                  dateLabel(e['date'] as String),
-                  if (e['recurring'] == true) 'Mensal',
-                  if ((e['category'] ?? '') != '') e['category'],
-                  e['status'] == 'settled'
-                      ? (kind == 'income' ? 'Recebido' : 'Pago')
-                      : 'Pendente',
-                ].join(' · '),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [
+                      dateLabel(e['date'] as String),
+                      if (e['recurring'] == true) 'Mensal',
+                      if ((e['category'] ?? '') != '') e['category'],
+                      e['status'] == 'settled'
+                          ? (kind == 'income' ? 'Recebido' : 'Pago')
+                          : 'Pendente',
+                    ].join(' · '),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    brl(e['amount'] as int),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: kind == 'income'
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
               ),
               onTap: selection != null
                   ? () => _toggleDeletionSelection(e['sourceId'] as String)
@@ -719,15 +741,6 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    brl(e['amount'] as int),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: kind == 'income'
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.error,
-                    ),
-                  ),
                   if (selection == null)
                     IconButton(
                       tooltip: e['status'] == 'settled'
@@ -875,29 +888,34 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                     semanticLabel: card['name'] as String,
                   ),
             title: Text(card['name'] as String),
-            subtitle: Text(
-              card['closingDay'] == null || card['dueDay'] == null
-                  ? 'Toque para configurar fechamento e vencimento'
-                  : 'Fecha dia ${card['closingDay']} · Vence dia ${card['dueDay']}',
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  card['closingDay'] == null || card['dueDay'] == null
+                      ? 'Toque para configurar fechamento e vencimento'
+                      : 'Fecha dia ${card['closingDay']} · Vence dia ${card['dueDay']}',
+                ),
+                const SizedBox(height: 6),
                 Text(
                   card['limit'] == null
                       ? 'Limite a definir'
-                      : brl(availableLimit(_ledger, card)),
+                      : 'Disponível ${brl(availableLimit(_ledger, card))}',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
                 ),
-                if (selection == null)
-                  IconButton(
+              ],
+            ),
+            trailing: selection != null
+                ? null
+                : IconButton(
                     tooltip: 'Excluir cartão',
                     icon: const NeoIcon(NeoSymbol.trash),
                     onPressed: _busy
                         ? null
                         : () => _removeRecord('cards', card),
                   ),
-              ],
-            ),
             onTap: selection == null
                 ? () => _edit('cards', card)
                 : linked.contains(card['id'])
@@ -1168,7 +1186,26 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _storageError
-          ? const Center(child: Text('Não foi possível abrir os dados salvos.'))
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Não foi possível abrir os dados salvos.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _busy ? null : () => _backup(restore: true),
+                      icon: const NeoIcon(NeoSymbol.download),
+                      label: const Text('Restaurar cópia'),
+                    ),
+                  ],
+                ),
+              ),
+            )
           : Column(
               children: [
                 if (_busy) const LinearProgressIndicator(),

@@ -401,12 +401,18 @@ class CategoryDonut extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              hideAmounts ? '••••' : _compactMoney(total),
-                              style: TextStyle(
-                                color: colors.onSurface,
-                                fontSize: hideAmounts ? 17 : 15,
-                                fontWeight: FontWeight.w800,
+                            SizedBox(
+                              width: 100,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  hideAmounts ? '••••' : _money(total),
+                                  style: TextStyle(
+                                    color: colors.onSurface,
+                                    fontSize: hideAmounts ? 17 : 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -444,13 +450,6 @@ class CategoryDonut extends StatelessWidget {
       ),
     );
   }
-}
-
-String _compactMoney(int cents) {
-  final value = cents / 100;
-  final digits = value >= 1000 ? 0 : 2;
-  final raw = value.toStringAsFixed(digits).replaceAll('.', ',');
-  return 'R\$ $raw';
 }
 
 class _CategorySlice {
@@ -506,7 +505,7 @@ class _CategoryLegend extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            hideAmounts ? '••••' : _compactMoney(slice.amount),
+            hideAmounts ? '••••' : _money(slice.amount),
             style: TextStyle(
               color: Theme.of(context).colorScheme.onSurface,
               fontSize: 11,

@@ -133,16 +133,26 @@ class _ProfilePageState extends State<ProfilePage> {
                     runSpacing: 12,
                     children: List.generate(
                       4,
-                      (index) => InkWell(
-                        onTap: () => setSheetState(() {
-                          avatar = index;
-                          customPath = null;
-                        }),
-                        borderRadius: BorderRadius.circular(100),
-                        child: _AvatarImage(
-                          avatar: index,
-                          size: 64,
-                          selected: customPath == null && avatar == index,
+                      (index) => Semantics(
+                        label: const [
+                          'Avatar gato',
+                          'Avatar raposa',
+                          'Avatar coruja',
+                          'Avatar coelho',
+                        ][index],
+                        button: true,
+                        selected: customPath == null && avatar == index,
+                        child: InkWell(
+                          onTap: () => setSheetState(() {
+                            avatar = index;
+                            customPath = null;
+                          }),
+                          borderRadius: BorderRadius.circular(100),
+                          child: _AvatarImage(
+                            avatar: index,
+                            size: 64,
+                            selected: customPath == null && avatar == index,
+                          ),
                         ),
                       ),
                     ),
