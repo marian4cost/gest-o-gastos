@@ -86,11 +86,6 @@ class HomeDashboard extends StatelessWidget {
                   letterSpacing: -.8,
                 ),
               ),
-              const SizedBox(height: 5),
-              const Text(
-                'Vamos cuidar dos seus próximos passos.',
-                style: TextStyle(color: Color(0xffd3d8e6), fontSize: 13),
-              ),
             ],
           ),
         ),

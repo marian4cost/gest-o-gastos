@@ -290,7 +290,7 @@ class _StatementPageState extends State<StatementPage> {
                             const SizedBox(height: 12),
                             if (cards.isEmpty)
                               const Text(
-                                'Cadastre o cartão na aba Cartões antes de importar a fatura.',
+                                'Cadastre o cartão em Gastos → Cartão antes de importar a fatura.',
                               ),
                             if (cards.isNotEmpty)
                               DropdownButtonFormField<String>(

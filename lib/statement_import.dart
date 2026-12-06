@@ -218,7 +218,7 @@ StatementImportPlan planStatementImport(
             cents: row.cents,
             kind: 'review',
             note: _looksLikeCardPayment(description)
-                ? 'Pagamento de fatura: registre na aba Cartões para evitar duplicidade.'
+                ? 'Pagamento de fatura: registre em Gastos → Cartão para evitar duplicidade.'
                 : 'Crédito, estorno ou sinal inesperado: revise manualmente.',
             selectable: false,
           ),
@@ -293,7 +293,7 @@ StatementImportPlan planStatementImport(
           cents: row.cents,
           kind: 'review',
           note: cardPayment
-              ? 'Pagamento de fatura: registre na aba Cartões para evitar duplicidade.'
+              ? 'Pagamento de fatura: registre em Gastos → Cartão para evitar duplicidade.'
               : 'Possível transferência própria. Confira antes de tratá-la como receita ou despesa.',
           selectable: false,
         ),

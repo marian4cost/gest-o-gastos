@@ -1870,7 +1870,7 @@ class _RecordEditorState extends State<RecordEditor> {
                 ),
                 if (_kind == 'expense')
                   const Text(
-                    'Registre compras e pagamentos de fatura em Cartões.',
+                    'Registre compras e pagamentos de fatura em Gastos → Cartão.',
                   ),
               ],
               if (collection == 'purchases') ...[
