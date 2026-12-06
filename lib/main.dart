@@ -10,7 +10,10 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_update.dart';
-import 'charts.dart';
+import 'app_preferences.dart';
+import 'dashboard_views.dart';
+import 'design_system.dart';
+import 'profile_page.dart';
 import 'finance.dart';
 import 'import_plan.dart';
 import 'local_backup.dart';
@@ -19,7 +22,9 @@ import 'statement_page.dart';
 
 typedef Record = Map<String, dynamic>;
 final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
-String brl(int cents) => _currency.format(cents / 100);
+String brl(int cents) => AppPreferences.instance.hideAmounts
+    ? 'R\$ ••••'
+    : _currency.format(cents / 100);
 String iso(DateTime value) => DateFormat('yyyy-MM-dd').format(value);
 String dateLabel(String value) =>
     DateFormat('dd/MM/yyyy').format(DateTime.parse(value));
@@ -43,25 +48,48 @@ List<Record> records(Record ledger, String key) =>
 
 void main() => runApp(const ExpensesApp());
 
-class ExpensesApp extends StatelessWidget {
+class ExpensesApp extends StatefulWidget {
   const ExpensesApp({super.key});
+  @override
+  State<ExpensesApp> createState() => _ExpensesAppState();
+}
+
+class _ExpensesAppState extends State<ExpensesApp> {
+  final _preferences = AppPreferences.instance;
+  bool _preferencesReady = false;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadPreferences());
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      await _preferences.load();
+    } catch (_) {
+      // The ledger stays independently available when preferences cannot load.
+    } finally {
+      if (mounted) setState(() => _preferencesReady = true);
+    }
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _preferences,
+    builder: (context, _) => MaterialApp(
       title: 'Gestão de gastos',
       debugShowCheckedModeBanner: false,
       locale: const Locale('pt', 'BR'),
       supportedLocales: const [Locale('pt', 'BR')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff285747)),
-        scaffoldBackgroundColor: const Color(0xfff4f6ef),
-        useMaterial3: true,
-      ),
-      home: const LedgerHome(),
-    );
-  }
+      theme: neoTheme(Brightness.light),
+      darkTheme: neoTheme(Brightness.dark),
+      themeMode: _preferences.themeMode,
+      home: _preferencesReady
+          ? const LedgerHome()
+          : const Scaffold(body: Center(child: CircularProgressIndicator())),
+    ),
+  );
 }
 
 class LedgerHome extends StatefulWidget {
@@ -80,6 +108,10 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   Record _ledger = emptyLedger();
   String _month = monthOf(iso(DateTime.now()));
   int _page = 0;
+  int _expensesTab = 0;
+  bool _importingStatement = false;
+  bool _allStatements = true;
+  final _preferences = AppPreferences.instance;
   bool _loading = true;
   bool _storageError = false;
   bool _busy = false;
@@ -95,6 +127,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _preferences.addListener(_preferencesChanged);
     unawaited(_load());
     unawaited(_checkUpdates());
   }
@@ -102,7 +135,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _preferences.removeListener(_preferencesChanged);
     super.dispose();
+  }
+
+  void _preferencesChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -140,6 +178,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     try {
       await _prefs.setString(_key, jsonEncode(next));
       if (mounted) setState(() => _ledger = next);
+      _feedback();
     } finally {
       _saving = false;
     }
@@ -333,7 +372,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _edit(String key, [Record? item, FinanceStatement? bill]) async {
+  Future<void> _edit(
+    String key, [
+    Record? item,
+    FinanceStatement? bill,
+    Record? defaults,
+  ]) async {
     if (_busy) return;
     final result = await Navigator.of(context).push<Record>(
       MaterialPageRoute(
@@ -343,6 +387,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           cards: records(_ledger, 'cards'),
           reference: _month,
           bill: bill,
+          defaults: defaults,
         ),
       ),
     );
@@ -366,7 +411,10 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
         setState(() {
           if (key == 'entries') _month = monthOf(result['date']);
           if (key == 'purchases') _month = result['firstMonth'] as String;
-          if (key != 'payments') _page = key == 'entries' ? 1 : 2;
+          if (key != 'payments') {
+            _page = key == 'entries' ? 1 : 2;
+            if (key != 'entries') _expensesTab = 1;
+          }
         });
       }
     } catch (_) {
@@ -520,7 +568,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           onPressed: _busy || eligibleIds.isEmpty
               ? null
               : () => setState(() => _deletionSelection = {}),
-          icon: const Icon(Icons.checklist),
+          icon: const NeoIcon(NeoSymbol.check),
           label: const Text('Selecionar'),
         ),
       );
@@ -554,7 +602,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
               onPressed: _busy || selection.isEmpty
                   ? null
                   : () => _deleteSelection(key),
-              icon: const Icon(Icons.delete_outline),
+              icon: const NeoIcon(NeoSymbol.trash),
               label: const Text('Excluir selecionados'),
             ),
           ],
@@ -612,69 +660,16 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     ),
   );
 
-  List<Widget> _overview() {
-    final summary = monthSummary(_ledger, _month);
-    final monthlyBills = statements(_ledger).where((b) => b.month == _month);
-    final totalBills = monthlyBills.fold<int>(0, (sum, b) => sum + b.total);
-    final remainingBills = monthlyBills.fold<int>(
-      0,
-      (sum, b) => sum + b.remaining,
-    );
-    final categories = summary.categories.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    return [
-      _section('Orçamento do mês', [
-        _stat('Saldo do mês', summary.income - summary.expenses),
-        _stat('Receitas do mês', summary.income),
-        _stat('Despesas do mês', summary.expenses),
-      ]),
-      IncomeExpenseChart(
-        state: _ledger,
-        month: _month,
-        onMonthSelected: (month) => setState(() => _month = month),
-      ),
-      _section('Fluxo de caixa', [
-        _stat('Entradas recebidas', summary.cashIn),
-        _stat('Saídas pagas', summary.cashOut, 'Inclui pagamentos de fatura'),
-        _stat('Movimento líquido', summary.cashIn - summary.cashOut),
-      ]),
-      _section('Cartão de crédito', [
-        _stat(
-          'A pagar no mês',
-          remainingBills,
-          'Pelo mês de vencimento da fatura',
-        ),
-        if (summary.income > 0)
-          ListTile(
-            title: const Text('Comprometimento da receita'),
-            trailing: Text(
-              NumberFormat.percentPattern(
-                'pt_BR',
-              ).format(totalBills / summary.income),
-            ),
-          ),
-      ]),
-      _section('Despesas por categoria', [
-        if (categories.isEmpty)
-          const ListTile(title: Text('Sem despesas neste mês.')),
-        for (final category in categories)
-          ListTile(
-            title: Text(category.key),
-            subtitle: LinearProgressIndicator(
-              value: summary.expenses > 0
-                  ? (category.value / summary.expenses).clamp(0.0, 1.0)
-                  : 0,
-              semanticsLabel: 'Proporção dos gastos do mês',
-            ),
-            trailing: Text(brl(category.value)),
-          ),
-      ]),
-    ];
-  }
-
-  List<Widget> _entries() {
-    final items = movements(_ledger, _month)
-      ..sort((a, b) => (b['date'] as String).compareTo(a['date'] as String));
+  List<Widget> _entries({bool investments = false}) {
+    final items =
+        movements(_ledger, _month)
+            .where(
+              (item) => (item['accountGroup'] == 'investment') == investments,
+            )
+            .toList()
+          ..sort(
+            (a, b) => (b['date'] as String).compareTo(a['date'] as String),
+          );
     final selection = _deletionSelection;
     return [
       _deletionToolbar('entries', {
@@ -724,23 +719,31 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(brl(e['amount'] as int)),
+                  Text(
+                    brl(e['amount'] as int),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: kind == 'income'
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                   if (selection == null)
                     IconButton(
                       tooltip: e['status'] == 'settled'
                           ? 'Marcar pendente'
                           : 'Dar baixa neste mês',
-                      icon: Icon(
+                      icon: NeoIcon(
                         e['status'] == 'settled'
-                            ? Icons.check_circle
-                            : Icons.radio_button_unchecked,
+                            ? NeoSymbol.check
+                            : NeoSymbol.calendar,
                       ),
                       onPressed: _busy ? null : () => _toggleEntry(e),
                     ),
                   if (selection == null)
                     IconButton(
                       tooltip: 'Excluir lançamento',
-                      icon: const Icon(Icons.delete_outline),
+                      icon: const NeoIcon(NeoSymbol.trash),
                       onPressed: _busy
                           ? null
                           : () => _removeRecord('entries', e),
@@ -782,7 +785,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
       if (bill.remaining > 0)
         ListTile(
           title: const Text('Registrar pagamento'),
-          leading: const Icon(Icons.payments_outlined),
+          leading: const NeoIcon(NeoSymbol.wallet),
           onTap: () => _edit('payments', null, bill),
         ),
       ExpansionTile(
@@ -835,12 +838,12 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           children: [
             FilledButton.tonalIcon(
               onPressed: () => _edit('cards'),
-              icon: const Icon(Icons.add),
+              icon: const NeoIcon(NeoSymbol.add),
               label: const Text('Cartão'),
             ),
             FilledButton.tonalIcon(
               onPressed: cards.isEmpty ? null : () => _edit('purchases'),
-              icon: const Icon(Icons.shopping_bag_outlined),
+              icon: const NeoIcon(NeoSymbol.wallet),
               label: const Text('Compra no cartão'),
             ),
           ],
@@ -863,7 +866,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
         for (final card in cards)
           ListTile(
             leading: selection == null
-                ? const Icon(Icons.credit_card)
+                ? const NeoIcon(NeoSymbol.card)
                 : Checkbox(
                     value: selection.contains(card['id']),
                     onChanged: _busy || linked.contains(card['id'])
@@ -888,7 +891,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                 if (selection == null)
                   IconButton(
                     tooltip: 'Excluir cartão',
-                    icon: const Icon(Icons.delete_outline),
+                    icon: const NeoIcon(NeoSymbol.trash),
                     onPressed: _busy
                         ? null
                         : () => _removeRecord('cards', card),
@@ -931,187 +934,373 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     ];
   }
 
-  List<Widget> _analysis() {
-    final results = insights(_ledger, _month);
-    return [
-      _section('Análise local', [
-        if (results.isEmpty)
-          const ListTile(
-            title: Text(
-              'Importe ou cadastre lançamentos para acompanhar seus gastos.',
-            ),
-          ),
-        for (final result in results)
-          ListTile(
-            title: Text(result.title),
-            subtitle: Text(result.detail),
-            trailing: result.amount == null ? null : Text(brl(result.amount!)),
-          ),
-      ]),
-      _section('Dados monitorados', [
-        const ListTile(
-          leading: Icon(Icons.description_outlined),
-          title: Text('Planilhas, extratos e lançamentos manuais'),
-          subtitle: Text('A análise usa os lançamentos salvos no aparelho.'),
-        ),
-      ]),
-    ];
+  void _feedback() {
+    if (_preferences.haptics) unawaited(HapticFeedback.selectionClick());
+    if (_preferences.sounds) unawaited(SystemSound.play(SystemSoundType.click));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    const labels = [
-      'Visão mensal',
-      'Lançamentos',
-      'Cartões e faturas',
-      'Análise',
-      'Extratos',
-    ];
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(labels[_page]),
-        actions: [
-          if (_page != 4)
-            IconButton(
-              onPressed:
-                  _busy ||
-                      _loading ||
-                      _storageError ||
-                      _deletionSelection != null
-                  ? null
-                  : _import,
-              tooltip: 'Importar planilha',
-              icon: const Icon(Icons.upload_file),
-            ),
-          PopupMenuButton<_MenuAction>(
-            tooltip: 'Configurações',
-            onSelected: (action) => unawaited(_handleMenu(action)),
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                value: _MenuAction.checkUpdate,
-                child: Text('Verificar atualização'),
+  Future<void> _togglePrivacy() async {
+    try {
+      await _preferences.update(hideAmounts: !_preferences.hideAmounts);
+      _feedback();
+    } catch (_) {
+      _notice('Não foi possível salvar a preferência de privacidade.');
+    }
+  }
+
+  Future<void> _pickMonth() async {
+    final chosen = await showDatePicker(
+      context: context,
+      initialDate: DateTime.parse('$_month-01'),
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2200),
+      helpText: 'Escolha o mês pelo calendário',
+    );
+    if (chosen != null && mounted) _navigate(month: monthOf(iso(chosen)));
+  }
+
+  Future<void> _cashEntry() async {
+    final kind = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Dinheiro físico',
+                style: Theme.of(context).textTheme.titleLarge,
               ),
-              const PopupMenuItem(
-                value: _MenuAction.enableNotices,
-                child: Text('Ativar avisos de atualização'),
+              const SizedBox(height: 16),
+              ListTile(
+                leading: const NeoIcon(NeoSymbol.download),
+                title: const Text('Adicionar entrada'),
+                onTap: () => Navigator.pop(context, 'income'),
               ),
-              PopupMenuItem(
-                value: _MenuAction.exportBackup,
-                enabled: !_busy && !_loading && !_storageError,
-                child: const Text('Exportar cópia local'),
-              ),
-              PopupMenuItem(
-                value: _MenuAction.restoreBackup,
-                enabled: !_busy && !_loading && _deletionSelection == null,
-                child: const Text('Restaurar cópia local'),
+              ListTile(
+                leading: const NeoIcon(NeoSymbol.upload),
+                title: const Text('Adicionar saída'),
+                onTap: () => Navigator.pop(context, 'expense'),
               ),
             ],
           ),
+        ),
+      ),
+    );
+    if (kind != null && mounted) {
+      await _edit('entries', null, null, {'kind': kind, 'method': 'Dinheiro'});
+    }
+  }
+
+  void _openStatements({bool importing = false}) {
+    setState(() {
+      _deletionSelection = null;
+      _importingStatement = importing;
+      _page = 4;
+    });
+  }
+
+  Widget _activityFeed({bool all = false}) => ActivityFeed(
+    ledger: _ledger,
+    month: all ? null : _month,
+    hideAmounts: _preferences.hideAmounts,
+    onEntry: (entry) => _edit('entries', entry),
+    onPurchase: (entry) => _edit('purchases', entry),
+    onPayment: (entry, bill) => _edit('payments', entry, bill),
+  );
+
+  Widget _monthSelector() => Padding(
+    padding: const EdgeInsets.only(bottom: 18),
+    child: Row(
+      children: [
+        IconButton(
+          tooltip: 'Mês anterior',
+          onPressed: () => _navigate(month: shiftMonth(_month, -1)),
+          icon: const NeoIcon(NeoSymbol.back, size: 18),
+        ),
+        Expanded(
+          child: TextButton.icon(
+            onPressed: _pickMonth,
+            icon: const NeoIcon(NeoSymbol.calendar, size: 17),
+            label: Text(
+              monthLabel(_month),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Próximo mês',
+          onPressed: () => _navigate(month: shiftMonth(_month, 1)),
+          icon: const NeoIcon(NeoSymbol.arrowRight, size: 18),
+        ),
+      ],
+    ),
+  );
+
+  List<Widget> _expenses() => [
+    SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final (i, label, symbol) in [
+            (0, 'Contas gerais', NeoSymbol.bank),
+            (1, 'Cartão', NeoSymbol.card),
+            (2, 'Investimentos', NeoSymbol.investment),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(label),
+                avatar: NeoIcon(symbol, size: 17),
+                showCheckmark: false,
+                selected: _expensesTab == i,
+                onSelected: (_) => setState(() {
+                  _expensesTab = i;
+                  _deletionSelection = null;
+                }),
+              ),
+            ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 22),
+    if (_expensesTab == 0) ..._entries(),
+    if (_expensesTab == 1) ..._cards(),
+    if (_expensesTab == 2) ...[
+      Text(
+        'Movimentações de investimentos',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      const SizedBox(height: 8),
+      Text(
+        'Registre aportes e resgates para acompanhar o dinheiro destinado aos seus investimentos.',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: () => _edit('entries', null, null, {
+          'accountGroup': 'investment',
+          'category': 'Investimentos',
+        }),
+        icon: const NeoIcon(NeoSymbol.add, size: 18),
+        label: const Text('Registrar movimentação'),
+      ),
+      const SizedBox(height: 12),
+      ..._entries(investments: true),
+    ],
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final title = [
+      'Início',
+      'Atividades',
+      'Gastos',
+      'Perfil',
+      'Extratos',
+    ][_page];
+    final isHome = _page == 0;
+    final canWrite = !_loading && !_storageError && !_busy;
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: isHome ? 82 : 70,
+        leadingWidth: isHome ? 80 : 56,
+        leading: isHome
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 8, 14),
+                child: Semantics(
+                  label: 'Abrir perfil',
+                  button: true,
+                  child: InkWell(
+                    onTap: () => _navigate(page: 3),
+                    borderRadius: BorderRadius.circular(30),
+                    child: ProfileAvatar(preferences: _preferences, size: 50),
+                  ),
+                ),
+              )
+            : _page == 4
+            ? IconButton(
+                tooltip: 'Voltar ao perfil',
+                onPressed: () => _navigate(page: 3),
+                icon: const NeoIcon(NeoSymbol.back),
+              )
+            : null,
+        automaticallyImplyLeading: false,
+        title: Text(
+          isHome ? 'Gestão de gastos' : title,
+          style: TextStyle(
+            fontSize: isHome ? 18 : 26,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -.7,
+          ),
+        ),
+        actions: [
+          if (_page != 3)
+            IconButton(
+              tooltip: _preferences.hideAmounts
+                  ? 'Mostrar valores'
+                  : 'Ocultar valores',
+              onPressed: _togglePrivacy,
+              icon: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 240),
+                transitionBuilder: (child, animation) =>
+                    ScaleTransition(scale: animation, child: child),
+                child: NeoIcon(
+                  _preferences.hideAmounts ? NeoSymbol.eyeOff : NeoSymbol.eye,
+                  key: ValueKey(_preferences.hideAmounts),
+                ),
+              ),
+            ),
+          if (_page == 1 || _page == 2)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: IconButton.filled(
+                tooltip: 'Adicionar lançamento',
+                onPressed: canWrite ? () => _edit('entries') : null,
+                icon: const NeoIcon(NeoSymbol.add, size: 22),
+              ),
+            ),
+          if (_page == 0) const SizedBox(width: 12),
         ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _storageError
           ? const Center(child: Text('Não foi possível abrir os dados salvos.'))
-          : _page == 4
-          ? StatementPage(
-              ledger: _ledger,
-              referenceMonth: _month,
-              onSave: _save,
-            )
           : Column(
               children: [
                 if (_busy) const LinearProgressIndicator(),
                 if (_availableUpdate case final update?)
                   ListTile(
-                    leading: const Icon(Icons.system_update),
+                    leading: const NeoIcon(NeoSymbol.download),
                     title: Text(
                       _installingUpdate
                           ? 'Baixando atualização…'
                           : 'Versão ${update.version} disponível',
                     ),
                     subtitle: _installingUpdate
-                        ? LinearProgressIndicator(
-                            value: _downloadProgress,
-                            semanticsLabel: 'Download da atualização',
-                          )
+                        ? LinearProgressIndicator(value: _downloadProgress)
                         : null,
                     trailing: TextButton(
                       onPressed: _installingUpdate ? null : _installUpdate,
                       child: const Text('Atualizar'),
                     ),
                   ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    IconButton(
-                      tooltip: 'Mês anterior',
-                      icon: const Icon(Icons.chevron_left),
-                      onPressed: () => _navigate(month: shiftMonth(_month, -1)),
-                    ),
-                    Text(
-                      monthLabel(_month),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    IconButton(
-                      tooltip: 'Próximo mês',
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () => _navigate(month: shiftMonth(_month, 1)),
-                    ),
-                  ],
-                ),
                 Expanded(
-                  child: ListView(
-                    key: PageStorageKey(_page),
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 88),
-                    children: switch (_page) {
-                      1 => _entries(),
-                      2 => _cards(),
-                      3 => _analysis(),
-                      _ => _overview(),
-                    },
-                  ),
+                  child: switch (_page) {
+                    3 => ProfilePage(
+                      preferences: _preferences,
+                      onStatements: () => _openStatements(),
+                      onExport: () => _backup(restore: false),
+                      onRestore: () => _backup(restore: true),
+                      onCheckUpdate: () => _checkUpdates(manual: true),
+                      onEnableNotices: () =>
+                          _handleMenu(_MenuAction.enableNotices),
+                    ),
+                    4 => Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                          child: Row(
+                            children: [
+                              for (final (importing, label) in [
+                                (false, 'Histórico'),
+                                (true, 'Importar extrato'),
+                              ])
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ChoiceChip(
+                                    label: Text(label),
+                                    showCheckmark: false,
+                                    selected: _importingStatement == importing,
+                                    onSelected: (_) => setState(
+                                      () => _importingStatement = importing,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: _importingStatement
+                              ? StatementPage(
+                                  ledger: _ledger,
+                                  referenceMonth: _month,
+                                  onSave: _save,
+                                )
+                              : ListView(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    0,
+                                    20,
+                                    24,
+                                  ),
+                                  children: [
+                                    SwitchListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      title: const Text('Todos os meses'),
+                                      value: _allStatements,
+                                      onChanged: (value) => setState(
+                                        () => _allStatements = value,
+                                      ),
+                                    ),
+                                    if (!_allStatements) _monthSelector(),
+                                    _activityFeed(all: _allStatements),
+                                    const SizedBox(height: 18),
+                                    OutlinedButton.icon(
+                                      onPressed: _import,
+                                      icon: const NeoIcon(
+                                        NeoSymbol.upload,
+                                        size: 18,
+                                      ),
+                                      label: const Text(
+                                        'Importar planilha XLSX',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    ),
+                    _ => ListView(
+                      key: PageStorageKey('screen-$_page'),
+                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
+                      children: [
+                        _monthSelector(),
+                        if (_page == 0)
+                          HomeDashboard(
+                            ledger: _ledger,
+                            month: _month,
+                            name: _preferences.name,
+                            hideAmounts: _preferences.hideAmounts,
+                            onCards: () => setState(() {
+                              _page = 2;
+                              _expensesTab = 1;
+                            }),
+                            onStatements: () =>
+                                _openStatements(importing: true),
+                            onCash: _cashEntry,
+                          ),
+                        if (_page == 1) _activityFeed(),
+                        if (_page == 2) ..._expenses(),
+                      ],
+                    ),
+                  },
                 ),
               ],
             ),
-      floatingActionButton:
-          _loading ||
-              _storageError ||
-              _busy ||
-              _page == 4 ||
-              _deletionSelection != null
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _edit('entries'),
-              icon: const Icon(Icons.add),
-              label: const Text('Lançamento'),
-            ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _page,
-        onDestinationSelected: (index) => _navigate(page: index),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            label: 'Resumo',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            label: 'Lançamentos',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.credit_card),
-            label: 'Cartões',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.insights_outlined),
-            label: 'Análise',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.request_page_outlined),
-            label: 'Extratos',
-          ),
-        ],
+      bottomNavigationBar: NeoNavigation(
+        index: _page == 4 ? 3 : _page,
+        onSelected: (page) {
+          _feedback();
+          _navigate(page: page);
+        },
       ),
+      backgroundColor: colors.brightness == Brightness.dark
+          ? const Color(0xff101217)
+          : null,
     );
   }
 }
@@ -1178,9 +1367,13 @@ class _ImportReviewState extends State<ImportReview> {
                 final item = visible[index];
                 if (!item.selectable) {
                   return ListTile(
-                    leading: const Icon(Icons.info_outline),
+                    leading: const NeoIcon(NeoSymbol.shield),
                     title: Text(item.title),
-                    subtitle: Text(item.detail),
+                    subtitle: Text(
+                      AppPreferences.instance.hideAmounts
+                          ? 'Valores ocultos'
+                          : item.detail,
+                    ),
                   );
                 }
                 return CheckboxListTile(
@@ -1194,7 +1387,11 @@ class _ImportReviewState extends State<ImportReview> {
                     }
                   }),
                   title: Text(item.title),
-                  subtitle: Text(item.detail),
+                  subtitle: Text(
+                    AppPreferences.instance.hideAmounts
+                        ? 'Valores ocultos'
+                        : item.detail,
+                  ),
                 );
               },
             ),
@@ -1220,12 +1417,14 @@ class RecordEditor extends StatefulWidget {
     required this.cards,
     required this.reference,
     this.bill,
+    this.defaults,
   });
   final String collection;
   final Record? item;
   final List<Record> cards;
   final String reference;
   final FinanceStatement? bill;
+  final Record? defaults;
 
   @override
   State<RecordEditor> createState() => _RecordEditorState();
@@ -1239,6 +1438,7 @@ class _RecordEditorState extends State<RecordEditor> {
   late String _date;
   late String _card;
   late bool _recurring;
+  late String _accountGroup;
   String? _error;
 
   String _defaultDate() {
@@ -1249,8 +1449,11 @@ class _RecordEditorState extends State<RecordEditor> {
   @override
   void initState() {
     super.initState();
-    final item = widget.item ?? {};
+    final item = widget.item ?? widget.defaults ?? {};
     _kind = item['kind'] as String? ?? 'expense';
+    _accountGroup = item['accountGroup'] == 'investment'
+        ? 'investment'
+        : 'general';
     _status = item['status'] as String? ?? 'settled';
     _recurring = item['recurring'] == true;
     _date =
@@ -1401,7 +1604,7 @@ class _RecordEditorState extends State<RecordEditor> {
 
   void _submit() {
     if (!(_form.currentState?.validate() ?? false)) return;
-    final item = widget.item ?? {};
+    final item = widget.item ?? widget.defaults ?? {};
     final id = item['id'] ?? newId();
     try {
       late final Record out;
@@ -1479,6 +1682,7 @@ class _RecordEditorState extends State<RecordEditor> {
             'description': description,
             'amount': _money('amount'),
             'type': _value('type'),
+            'accountGroup': _accountGroup,
             'method': _value('method'),
             'party': _kind == 'income' ? _value('party') : '',
             'category': _kind == 'expense'
@@ -1561,6 +1765,12 @@ class _RecordEditorState extends State<RecordEditor> {
                 numeric: true,
               ),
             ] else ...[
+              if (collection == 'entries') ...[
+                _dropdown('Área', _accountGroup, [
+                  ('general', 'Contas gerais'),
+                  ('investment', 'Investimentos'),
+                ], (value) => _accountGroup = value),
+              ],
               if (collection == 'entries')
                 _dropdown('Movimento', _kind, [
                   ('expense', 'Despesa direta'),
@@ -1587,7 +1797,7 @@ class _RecordEditorState extends State<RecordEditor> {
                   ),
                 ),
               OutlinedButton.icon(
-                icon: const Icon(Icons.event_outlined),
+                icon: const NeoIcon(NeoSymbol.calendar),
                 label: Text('Data: ${dateLabel(_date)}'),
                 onPressed: _pickDate,
               ),

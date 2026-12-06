@@ -3,6 +3,10 @@ package com.marianacosta.gastos
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -31,6 +35,7 @@ class MainActivity : FlutterActivity() {
     private val localBackup by lazy { LocalBackup(this) }
     private var pendingPicker: MethodChannel.Result? = null
     private var pendingInstaller: MethodChannel.Result? = null
+    private var pendingPhoto: MethodChannel.Result? = null
     private var progressSink: EventChannel.EventSink? = null
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -46,6 +51,33 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "openWorkbook" -> openDocumentPicker(result, PICK_WORKBOOK, XLSX_MIME)
                     "openStatement" -> openDocumentPicker(result, PICK_STATEMENT, "*/*")
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gastos/profile")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "appVersion" -> result.success(packageManager.getPackageInfo(packageName, 0).versionName)
+                    "pickPhoto" -> {
+                        if (pendingPhoto != null) {
+                            result.error("busy", "Uma foto já está sendo escolhida.", null)
+                        } else {
+                            pendingPhoto = result
+                            try {
+                                startActivityForResult(
+                                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                        type = "image/*"
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                    },
+                                    PICK_PHOTO,
+                                )
+                            } catch (_: Exception) {
+                                pendingPhoto = null
+                                result.error("photo", "Não foi possível abrir as fotos do aparelho.", null)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -128,6 +160,65 @@ class MainActivity : FlutterActivity() {
         when (requestCode) {
             PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)
             PICK_STATEMENT -> readSelectedStatement(resultCode, data)
+            PICK_PHOTO -> {
+                val result = pendingPhoto ?: return
+                pendingPhoto = null
+                val uri = data?.data
+                if (resultCode != Activity.RESULT_OK || uri == null) {
+                    result.success(null)
+                    return
+                }
+                executor.execute {
+                    try {
+                        val photo = copyProfilePhoto(uri)
+                        runOnUiThread { result.success(photo.absolutePath) }
+                    } catch (_: Exception) {
+                        runOnUiThread { result.error("photo", "Use uma imagem válida de até 10 MB.", null) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun copyProfilePhoto(uri: Uri): File {
+        val bytes = readDocumentBytes(uri)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: error("Imagem inválida")
+        val orientation = try {
+            ExifInterface(bytes.inputStream()).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
+            )
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        }
+        val normalized = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val directory = File(filesDir, "profile").apply { mkdirs() }
+        val file = File.createTempFile("avatar-", ".jpg", directory)
+        try {
+            file.outputStream().use { check(normalized.compress(Bitmap.CompressFormat.JPEG, 88, it)) }
+            return file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        } finally {
+            if (normalized !== bitmap) normalized.recycle()
+            bitmap.recycle()
         }
     }
 
@@ -739,6 +830,7 @@ class MainActivity : FlutterActivity() {
         private const val UPDATE_PROGRESS = "gastos/updates/progress"
         private const val PICK_WORKBOOK = 31
         private const val PICK_STATEMENT = 33
+        private const val PICK_PHOTO = 34
         private const val MAX_WORKBOOK_SIZE = 10 * 1024 * 1024
         private const val MAX_PDF_PAGES = 200
         private const val MAX_PDF_TEXT_CHARS = 500_000

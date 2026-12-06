@@ -1,7 +1,7 @@
 name: gestao_gastos
 description: Receitas, despesas e faturas de cartão.
 publish_to: none
-version: 2.2.3+6
+version: 3.0.0+7
 environment:
   sdk: ^3.11.0
 dependencies:
@@ -20,3 +20,5 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/avatars/

@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'statement_import.dart';
+import 'design_system.dart';
+import 'app_preferences.dart';
 import 'statement_pdf_reader.dart';
 import 'statement_reader.dart';
 
@@ -225,12 +227,12 @@ class _StatementPageState extends State<StatementPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
-                          'Use um arquivo OFX, CSV ou PDF com texto do banco. Os dados são lidos e salvos no aparelho.',
+                          'Importe o extrato final do Nubank, Inter ou Mercado Pago em PDF com texto, OFX ou CSV. Confira a prévia antes de salvar.',
                         ),
                         const SizedBox(height: 12),
                         FilledButton.tonalIcon(
                           onPressed: _busy ? null : _readFile,
-                          icon: const Icon(Icons.upload_file),
+                          icon: const NeoIcon(NeoSymbol.upload),
                           label: Text(
                             rows == null
                                 ? 'Escolher extrato'
@@ -250,7 +252,7 @@ class _StatementPageState extends State<StatementPage> {
                                 _busy || _fileRange?.duration == Duration.zero
                                 ? null
                                 : _pickRange,
-                            icon: const Icon(Icons.date_range_outlined),
+                            icon: const NeoIcon(NeoSymbol.calendar),
                             label: Text(
                               '${_day.format(range.start)} a ${_day.format(range.end)}',
                             ),
@@ -383,7 +385,9 @@ class _StatementPageState extends State<StatementPage> {
                     itemCount: plan.items.length,
                     itemBuilder: (context, index) {
                       final item = plan!.items[index];
-                      final value = _currency.format(item.cents.abs() / 100);
+                      final value = AppPreferences.instance.hideAmounts
+                          ? 'R\$ ••••'
+                          : _currency.format(item.cents.abs() / 100);
                       final title = '${item.description} · $value';
                       final detail = [
                         _day.format(DateTime.parse(item.date)),
@@ -413,7 +417,7 @@ class _StatementPageState extends State<StatementPage> {
                                     }),
                             )
                           : ListTile(
-                              leading: const Icon(Icons.info_outline),
+                              leading: const NeoIcon(NeoSymbol.shield),
                               title: Text(title),
                               subtitle: Text(detail),
                             );
