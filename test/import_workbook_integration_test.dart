@@ -4,6 +4,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gestao_gastos/design_system.dart';
 import 'package:gestao_gastos/finance.dart';
 import 'package:gestao_gastos/import_plan.dart';
 import 'package:gestao_gastos/main.dart';
@@ -38,6 +39,20 @@ void main() {
     await tester.pumpWidget(const ExpensesApp());
     await tester.pumpAndSettle();
 
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NeoNavigation),
+        matching: find.text('Perfil'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _scrollUntilVisible(tester, 'Extratos');
+    await tester.ensureVisible(find.text('Extratos').last);
+    await tester.tap(find.text('Extratos').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Histórico'));
+    await tester.pumpAndSettle();
+
     Future<void> waitFor(bool Function() done) async {
       for (var attempt = 0; attempt < 40 && !done(); attempt++) {
         await tester.runAsync(
@@ -48,17 +63,16 @@ void main() {
       expect(done(), isTrue);
     }
 
-    final importButton = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Importar planilha',
-    );
+    final importButton = find.text('Importar planilha XLSX');
     bool canImport() =>
         importButton.evaluate().isNotEmpty &&
-        tester.widget<IconButton>(importButton).onPressed != null;
+        importButton.hitTestable().evaluate().isNotEmpty;
     final preview = find.text('Prévia da importação');
     final confirm = find.widgetWithText(FilledButton, 'Confirmar importação');
     bool returnedToLedger() => preview.evaluate().isEmpty && canImport();
 
     Future<void> openPreview() async {
+      await tester.ensureVisible(importButton);
       await tester.runAsync(() => tester.tap(importButton));
       await waitFor(() => confirm.hitTestable().evaluate().isNotEmpty);
       expect(preview, findsOneWidget);
@@ -73,7 +87,12 @@ void main() {
 
     await openPreview();
     await tester.tap(confirm);
-    await waitFor(returnedToLedger);
+    await waitFor(
+      () => find
+          .text('Importação confirmada. Confira os lançamentos e as faturas.')
+          .evaluate()
+          .isNotEmpty,
+    );
     final saved =
         jsonDecode((await prefs.getString('gastos.ledger.v2'))!) as Map;
     expect(saved['purchases'], hasLength(1));
@@ -164,6 +183,20 @@ void main() {
       expect(monthSummary(repeated, '2026-12').cashOut, december.cashOut);
     },
   );
+}
+
+Future<void> _scrollUntilVisible(WidgetTester tester, String text) async {
+  final target = find.text(text);
+  for (var attempt = 0; attempt < 10; attempt++) {
+    if (target.hitTestable().evaluate().isNotEmpty) return;
+    await tester.drag(
+      find.byType(CustomScrollView).last,
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(target.last);
+  expect(target.hitTestable(), findsWidgets);
 }
 
 Uint8List _workbook() {

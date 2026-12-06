@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gestao_gastos/app_update.dart';
@@ -88,9 +89,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(error.value), findsNothing);
 
-      await tester.tap(find.byTooltip('Configurações'));
+      await tester.tap(find.bySemanticsLabel('Perfil').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Verificar atualização'));
+      await _scrollUntilVisible(tester, 'Verificar atualizações');
+      await tester.tap(find.text('Verificar atualizações'));
       await tester.pumpAndSettle();
 
       expect(find.text(error.value), findsOneWidget);
@@ -117,4 +119,16 @@ void main() {
       ),
     );
   });
+}
+
+Future<void> _scrollUntilVisible(WidgetTester tester, String text) async {
+  final target = find.text(text);
+  for (var attempt = 0; attempt < 8 && target.evaluate().isEmpty; attempt++) {
+    await tester.drag(
+      find.byType(CustomScrollView).last,
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
+  }
+  expect(target, findsWidgets);
 }

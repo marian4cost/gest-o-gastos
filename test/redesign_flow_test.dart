@@ -1,0 +1,234 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gestao_gastos/app_preferences.dart';
+import 'package:gestao_gastos/design_system.dart';
+import 'package:gestao_gastos/main.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+const _ledgerKey = 'gastos.ledger.v2';
+const _preferencesKey = AppPreferences.storageKey;
+const _updates = MethodChannel('gastos/updates');
+const _profile = MethodChannel('gastos/profile');
+
+Map<String, Object?> _entry({
+  required String id,
+  required String description,
+  required String kind,
+  required int amount,
+  String accountGroup = 'general',
+}) => {
+  'id': id,
+  'kind': kind,
+  'date': DateTime.now().toIso8601String().substring(0, 10),
+  'description': description,
+  'amount': amount,
+  'type': 'Variável',
+  'method': 'Pix',
+  'party': '',
+  'category': 'Outros',
+  'status': 'settled',
+  'recurring': false,
+  'accountGroup': accountGroup,
+  'overrides': null,
+};
+
+Map<String, Object?> _ledger(List<Map<String, Object?>> entries) => {
+  'entries': entries,
+  'cards': <Object?>[],
+  'purchases': <Object?>[],
+  'payments': <Object?>[],
+};
+
+Future<SharedPreferencesAsync> _start(
+  WidgetTester tester, {
+  required Map<String, Object?> ledger,
+  bool hideAmounts = false,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(430, 980));
+  SharedPreferencesAsyncPlatform.instance =
+      InMemorySharedPreferencesAsync.empty();
+  final storage = SharedPreferencesAsync();
+  await storage.setString(_ledgerKey, jsonEncode(ledger));
+  if (hideAmounts) {
+    await storage.setString(_preferencesKey, jsonEncode({'hideAmounts': true}));
+  }
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(_updates, (_) async => null);
+  messenger.setMockMethodCallHandler(
+    _profile,
+    (call) async => call.method == 'appVersion' ? '3.0.0' : null,
+  );
+  await tester.pumpWidget(const ExpensesApp());
+  await tester.pumpAndSettle();
+  return storage;
+}
+
+Future<void> _open(WidgetTester tester, String page) async {
+  await tester.tap(
+    find.descendant(of: find.byType(NeoNavigation), matching: find.text(page)),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  tearDown(() async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_updates, null);
+    messenger.setMockMethodCallHandler(_profile, null);
+  });
+
+  testWidgets('privacy masks home and activity amounts after saved setting', (
+    tester,
+  ) async {
+    final ledger = _ledger([
+      _entry(
+        id: 'private-income',
+        description: 'Salário confidencial',
+        kind: 'income',
+        amount: 123456,
+      ),
+    ]);
+    final storage = await _start(tester, ledger: ledger, hideAmounts: true);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    expect(find.textContaining('••••'), findsWidgets);
+    expect(find.textContaining('1.234,56'), findsNothing);
+    await _open(tester, 'Atividades');
+    expect(find.text('Salário confidencial'), findsOneWidget);
+    expect(find.textContaining('••••'), findsWidgets);
+    expect(find.textContaining('1.234,56'), findsNothing);
+    expect(jsonDecode((await storage.getString(_ledgerKey))!), ledger);
+  });
+
+  testWidgets(
+    'preferences persist through an isolated store without changing the ledger',
+    (tester) async {
+      final ledger = _ledger([
+        _entry(
+          id: 'profile-ledger',
+          description: 'Registro preservado',
+          kind: 'income',
+          amount: 98765,
+        ),
+      ]);
+      final storage = await _start(tester, ledger: ledger);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final originalLedger = await storage.getString(_ledgerKey);
+
+      final savedProfile = AppPreferences(storage: storage);
+      await savedProfile.load();
+      await savedProfile.update(
+        name: 'Mariana QA',
+        avatar: 1,
+        themeMode: ThemeMode.light,
+      );
+
+      final savedPreferences =
+          jsonDecode((await storage.getString(_preferencesKey))!)
+              as Map<String, dynamic>;
+      expect(savedPreferences['name'], 'Mariana QA');
+      expect(savedPreferences['avatar'], 1);
+      expect(savedPreferences['themeMode'], 'light');
+      expect(await storage.getString(_ledgerKey), originalLedger);
+    },
+  );
+
+  testWidgets('invalid local ledger still offers local restore', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 980));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    await SharedPreferencesAsync().setString(_ledgerKey, '{malformed');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_updates, (_) async => null);
+    messenger.setMockMethodCallHandler(
+      _profile,
+      (call) async => call.method == 'appVersion' ? '3.0.0' : null,
+    );
+
+    await tester.pumpWidget(const ExpensesApp());
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Não foi possível abrir os dados salvos.'),
+      findsOneWidget,
+    );
+    expect(find.text('Restaurar cópia').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('cash entry is saved as an income and investments filter works', (
+    tester,
+  ) async {
+    final storage = await _start(
+      tester,
+      ledger: _ledger([
+        _entry(
+          id: 'general-expense',
+          description: 'Conta geral QA',
+          kind: 'expense',
+          amount: 500,
+        ),
+        _entry(
+          id: 'investment-income',
+          description: 'Resgate investimento QA',
+          kind: 'income',
+          amount: 2500,
+          accountGroup: 'investment',
+        ),
+      ]),
+    );
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final cashAction = find.text('Dinheiro físico');
+    expect(cashAction, findsOneWidget);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -1400));
+    await tester.pumpAndSettle();
+    expect(cashAction.hitTestable(), findsOneWidget);
+    await tester.tap(cashAction.hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Adicionar entrada'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).at(0),
+      'Venda em dinheiro',
+    );
+    await tester.enterText(find.byType(TextFormField).at(1), '45,50');
+    await tester.tap(find.text('Salvar'));
+    await tester.pumpAndSettle();
+
+    var saved = jsonDecode((await storage.getString(_ledgerKey))!) as Map;
+    final newEntry = (saved['entries'] as List).cast<Map>().singleWhere(
+      (entry) => entry['description'] == 'Venda em dinheiro',
+    );
+    expect(newEntry['kind'], 'income');
+    expect(newEntry['amount'], 4550);
+    expect(newEntry['method'], 'Dinheiro');
+
+    await _open(tester, 'Gastos');
+    await tester.drag(
+      find.widgetWithText(ChoiceChip, 'Cartão'),
+      const Offset(-260, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(ChoiceChip, 'Investimentos').hitTestable(),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Resgate investimento QA'), findsOneWidget);
+    expect(find.text('Conta geral QA'), findsNothing);
+    saved = jsonDecode((await storage.getString(_ledgerKey))!) as Map;
+    expect((saved['entries'] as List), hasLength(3));
+  });
+}

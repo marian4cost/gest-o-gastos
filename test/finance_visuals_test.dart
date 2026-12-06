@@ -155,6 +155,24 @@ void main() {
     expect(find.textContaining('R\$ 15,00'), findsOneWidget);
   });
 
+  testWidgets('category totals preserve cents above a thousand reais', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _host(
+        const CategoryDonut(
+          categories: {'Moradia': 120740},
+          hideAmounts: false,
+        ),
+      ),
+    );
+
+    expect(find.text('R\$ 1.207,40'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'empty category data is explicit and narrow charts do not overflow',
     (tester) async {

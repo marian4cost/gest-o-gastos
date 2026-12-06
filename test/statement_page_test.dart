@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gestao_gastos/design_system.dart';
 import 'package:gestao_gastos/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
@@ -64,7 +65,18 @@ void main() {
 
       await tester.pumpWidget(const ExpensesApp());
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(NavigationDestination, 'Extratos'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NeoNavigation),
+          matching: find.text('Perfil'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _scrollUntilVisible(tester, 'Extratos');
+      await tester.ensureVisible(find.text('Extratos').last);
+      await tester.tap(find.text('Extratos').hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Importar extrato'));
       await tester.pumpAndSettle();
       await tester.runAsync(() => tester.tap(find.text('Escolher extrato')));
       await waitFor(
@@ -100,4 +112,18 @@ void main() {
       expect(find.textContaining('0 selecionado(s)'), findsOneWidget);
     });
   }
+}
+
+Future<void> _scrollUntilVisible(WidgetTester tester, String text) async {
+  final target = find.text(text);
+  for (var attempt = 0; attempt < 10; attempt++) {
+    if (target.hitTestable().evaluate().isNotEmpty) return;
+    await tester.drag(
+      find.byType(CustomScrollView).last,
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(target.last);
+  expect(target.hitTestable(), findsWidgets);
 }

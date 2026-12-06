@@ -86,12 +86,24 @@ Future<void> _prepare(WidgetTester tester, Map<String, dynamic> ledger) async {
 }
 
 Future<void> _openPage(WidgetTester tester, String label) async {
-  await tester.tap(find.widgetWithText(NavigationDestination, label));
+  await tester.tap(find.bySemanticsLabel(label).last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openExpenses(WidgetTester tester, {bool cards = false}) async {
+  await _openPage(tester, 'Gastos');
+  await tester.tap(
+    find.widgetWithText(ChoiceChip, cards ? 'Cartão' : 'Contas gerais'),
+  );
   await tester.pumpAndSettle();
 }
 
 Future<void> _selectAll(WidgetTester tester, String page) async {
-  await _openPage(tester, page);
+  if (page == 'Cartões') {
+    await _openExpenses(tester, cards: true);
+  } else {
+    await _openExpenses(tester);
+  }
   await tester.tap(find.text('Selecionar'));
   await tester.pumpAndSettle();
   await tester.tap(find.text('Selecionar tudo'));
@@ -118,7 +130,7 @@ void main() {
     );
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.byTooltip('Excluir lançamento').first);
     await tester.pumpAndSettle();
 
@@ -150,7 +162,7 @@ void main() {
     );
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.byTooltip('Excluir lançamento').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Excluir'));
@@ -165,7 +177,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(const ExpensesApp());
     await tester.pumpAndSettle();
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     expect(find.text('Despesa de teste'), findsNothing);
     expect(find.text('Outra despesa'), findsOneWidget);
 
@@ -186,7 +198,7 @@ void main() {
     );
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.byTooltip('Excluir lançamento').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('ocorrências mensais'), findsOneWidget);
@@ -219,7 +231,7 @@ void main() {
     await tester.pumpAndSettle();
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.byTooltip('Excluir lançamento').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Excluir'));
@@ -247,7 +259,7 @@ void main() {
     );
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.text('Despesa de teste'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Remover registro'));
@@ -277,7 +289,7 @@ void main() {
     );
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await _openPage(tester, 'Cartões');
+    await _openExpenses(tester, cards: true);
     await tester.tap(find.byTooltip('Excluir cartão').first);
     await tester.pumpAndSettle();
     expect(find.text('Excluir cartão?'), findsOneWidget);
@@ -307,22 +319,39 @@ void main() {
     );
     await tester.binding.setSurfaceSize(const Size(360, 780));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await _openPage(tester, 'Lançamentos');
+    await _openExpenses(tester);
     await tester.tap(find.text('Selecionar'));
     await tester.pumpAndSettle();
     final checkbox = find.descendant(
       of: find.widgetWithText(ListTile, 'Despesa escolhida'),
       matching: find.byType(Checkbox),
     );
+    if (checkbox.hitTestable().evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView).last, const Offset(0, -240));
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(checkbox);
+    expect(checkbox.hitTestable(), findsOneWidget);
     await tester.tap(checkbox);
     await tester.pumpAndSettle();
     expect(find.text('1 selecionado(s)'), findsOneWidget);
-    await tester.tap(find.text('Limpar seleção'));
+    final clearSelection = find.text('Limpar seleção');
+    await tester.drag(find.byType(ListView).last, const Offset(0, 240));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(clearSelection);
+    expect(clearSelection.hitTestable(), findsOneWidget);
+    await tester.tap(clearSelection.hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('0 selecionado(s)'), findsOneWidget);
+    await tester.ensureVisible(checkbox);
     await tester.tap(checkbox);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Excluir selecionados'));
+    final deleteSelected = find.text('Excluir selecionados');
+    await tester.drag(find.byType(ListView).last, const Offset(0, 240));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(deleteSelected);
+    expect(deleteSelected.hitTestable(), findsOneWidget);
+    await tester.tap(deleteSelected.hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Excluir'));
     await tester.pumpAndSettle();
@@ -484,7 +513,7 @@ void main() {
       );
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await _openPage(tester, 'Cartões');
+      await _openExpenses(tester, cards: true);
       await tester.tap(find.byTooltip('Excluir cartão'));
       await tester.pumpAndSettle();
 
