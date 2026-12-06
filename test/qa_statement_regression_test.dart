@@ -71,7 +71,7 @@ void main() {
 
       expect(accountPreview.items.single.kind, 'review');
       expect(accountPreview.items.single.selectable, isFalse);
-      expect(accountPreview.items.single.note, contains('Cartões'));
+      expect(accountPreview.items.single.note, contains('Gastos → Cartão'));
       expect(
         accountPreview.apply({accountPreview.items.single.id})['entries'],
         isEmpty,

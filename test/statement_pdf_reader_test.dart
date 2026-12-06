@@ -58,6 +58,16 @@ void main() {
     },
   );
 
+  test('accepts D/C markers directly after cent amounts', () {
+    final rows = readPdfStatement(
+      'Data Histórico Valor\n'
+          '03/10/2026 Transferência recebida 20,00C\n'
+          '04/10/2026 Pagamento de conta 15,00D\n',
+      'marcadores-adjacentes.pdf',
+    );
+    expect(rows.map((row) => row.cents), [2000, -1500]);
+  });
+
   test(
     'preserves positive card purchase amount and leaves card choice to the interface',
     () {

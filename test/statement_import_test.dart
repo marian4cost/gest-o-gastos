@@ -108,7 +108,7 @@ void main() {
 
       expect(plan.items.every((item) => item.kind == 'review'), isTrue);
       expect(plan.items.every((item) => !item.selectable), isTrue);
-      expect(plan.items.first.note, contains('Cartões'));
+      expect(plan.items.first.note, contains('Gastos → Cartão'));
       expect(plan.items.last.note, contains('transferência própria'));
       expect(
         plan.apply(plan.items.map((item) => item.id).toSet())['entries'],
