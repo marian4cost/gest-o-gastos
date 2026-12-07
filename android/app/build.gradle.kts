@@ -8,6 +8,8 @@ plugins {
 
 dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Bundled model: recognition works offline without a model download.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 
 val releaseKey = Properties().apply {
