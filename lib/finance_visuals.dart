@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'finance.dart';
+import 'category_management.dart';
 
 const _teal = Color(0xFF75E2C0);
 const _violet = Color(0xFFA7A0FF);
@@ -65,6 +66,7 @@ class YieldChart extends StatelessWidget {
     final outgoing = List<int>.filled(daysInMonth, 0);
 
     for (final entry in movements(ledger, parsedMonth)) {
+      if (isInvestmentEntry(entry)) continue;
       if (entry['status'] != 'settled') continue;
       final date = DateTime.tryParse(entry['date']?.toString() ?? '');
       if (date == null || monthOf(date) != parsedMonth) continue;
@@ -326,7 +328,12 @@ class CategoryDonut extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sorted = categories.entries.where((entry) => entry.value > 0).toList()
+    final grouped = <String, int>{};
+    for (final entry in categories.entries) {
+      final key = categoryBucket(entry.key);
+      grouped[key] = (grouped[key] ?? 0) + entry.value;
+    }
+    final sorted = grouped.entries.where((entry) => entry.value > 0).toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     final visible = sorted.take(5).toList();
     final remainder = sorted

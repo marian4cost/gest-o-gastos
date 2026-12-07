@@ -33,6 +33,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val localBackup by lazy { LocalBackup(this) }
+    private val investmentCapture by lazy { InvestmentCapture(this) }
     private var pendingPicker: MethodChannel.Result? = null
     private var pendingInstaller: MethodChannel.Result? = null
     private var pendingPhoto: MethodChannel.Result? = null
@@ -42,6 +43,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         localBackup.register(flutterEngine.dartExecutor.binaryMessenger)
+        investmentCapture.register(flutterEngine.dartExecutor.binaryMessenger)
         if (packageName == OFFICIAL_PACKAGE) {
             UpdateNotifications(this).register(flutterEngine.dartExecutor.binaryMessenger)
         }
@@ -156,6 +158,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (localBackup.onActivityResult(requestCode, resultCode, data)) return
+        if (investmentCapture.onActivityResult(requestCode, resultCode, data)) return
 
         when (requestCode) {
             PICK_WORKBOOK -> readSelectedWorkbook(resultCode, data)

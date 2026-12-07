@@ -19,6 +19,8 @@ import 'import_plan.dart';
 import 'local_backup.dart';
 import 'sheet_reader.dart';
 import 'statement_page.dart';
+import 'categories_page.dart';
+import 'investments_page.dart';
 
 typedef Record = Map<String, dynamic>;
 final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
@@ -159,7 +161,18 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           throw const FormatException('Registro sem identificador.');
         }
       }
-      if (mounted) setState(() => _ledger = decoded);
+      for (final key in [
+        'categories',
+        'investmentPositions',
+        'investmentSnapshots',
+        'investmentNotes',
+      ]) {
+        decoded.putIfAbsent(key, () => <dynamic>[]);
+        if (decoded[key] is! List) {
+          throw const FormatException('Coleção inválida.');
+        }
+      }
+      if (mounted) setState(() => _ledger = classifyLedgerInvestments(decoded));
     } catch (_) {
       if (mounted) setState(() => _storageError = true);
     } finally {
@@ -176,8 +189,9 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     }
     _saving = true;
     try {
-      await _prefs.setString(_key, jsonEncode(next));
-      if (mounted) setState(() => _ledger = next);
+      final classified = classifyLedgerInvestments(next);
+      await _prefs.setString(_key, jsonEncode(classified));
+      if (mounted) setState(() => _ledger = classified);
       _feedback();
     } finally {
       _saving = false;
@@ -669,11 +683,10 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
 
   List<Widget> _entries({bool investments = false}) {
     final items =
-        movements(_ledger, _month)
-            .where(
-              (item) => (item['accountGroup'] == 'investment') == investments,
-            )
-            .toList()
+        movements(
+            _ledger,
+            _month,
+          ).where((item) => isInvestmentEntry(item) == investments).toList()
           ..sort(
             (a, b) => (b['date'] as String).compareTo(a['date'] as String),
           );
@@ -898,7 +911,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  card['limit'] == null
+                  card['limit'] == null || card['limitUnknown'] == true
                       ? 'Limite a definir'
                       : 'Disponível ${brl(availableLimit(_ledger, card))}',
                   style: TextStyle(
@@ -1085,29 +1098,31 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     const SizedBox(height: 22),
     if (_expensesTab == 0) ..._entries(),
     if (_expensesTab == 1) ..._cards(),
-    if (_expensesTab == 2) ...[
-      Text(
-        'Movimentações de investimentos',
-        style: Theme.of(context).textTheme.titleMedium,
-      ),
-      const SizedBox(height: 8),
-      Text(
-        'Registre aportes e resgates para acompanhar o dinheiro destinado aos seus investimentos.',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      const SizedBox(height: 12),
-      OutlinedButton.icon(
-        onPressed: () => _edit('entries', null, null, {
+    if (_expensesTab == 2)
+      InvestmentsPage(
+        ledger: _ledger,
+        hideAmounts: _preferences.hideAmounts,
+        referenceMonth: _month,
+        onSave: _save,
+        onAddMovement: (group) => _edit('entries', null, null, {
           'accountGroup': 'investment',
+          'investmentGroup': group,
           'category': 'Investimentos',
         }),
-        icon: const NeoIcon(NeoSymbol.add, size: 18),
-        label: const Text('Registrar movimentação'),
+        onEditMovement: (entry) => _edit('entries', entry),
       ),
-      const SizedBox(height: 12),
-      ..._entries(investments: true),
-    ],
   ];
+
+  Future<void> _openCategories() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => CategoriesPage(
+        ledger: _ledger,
+        month: _month,
+        hideAmounts: _preferences.hideAmounts,
+        onSave: _save,
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -1319,6 +1334,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                             onStatements: () =>
                                 _openStatements(importing: true),
                             onCash: _cashEntry,
+                            onCategories: _openCategories,
                           ),
                         if (_page == 1) _activityFeed(),
                         if (_page == 2) ..._expenses(),
@@ -1476,6 +1492,8 @@ class _RecordEditorState extends State<RecordEditor> {
   late String _card;
   late bool _recurring;
   late String _accountGroup;
+  late String _investmentGroup;
+  late String _investmentKind;
   String? _error;
 
   String _defaultDate() {
@@ -1491,6 +1509,11 @@ class _RecordEditorState extends State<RecordEditor> {
     _accountGroup = item['accountGroup'] == 'investment'
         ? 'investment'
         : 'general';
+    _investmentGroup =
+        investmentGroupOf(Map<String, dynamic>.from(item)) ?? 'portfolio';
+    _investmentKind =
+        item['investmentKind'] as String? ??
+        (_kind == 'expense' ? 'contribution' : 'other');
     _status = item['status'] as String? ?? 'settled';
     _recurring = item['recurring'] == true;
     _date =
@@ -1652,6 +1675,7 @@ class _RecordEditorState extends State<RecordEditor> {
             'id': id,
             'name': _value('name'),
             'limit': _money('limit', allowZero: true),
+            'limitUnknown': false,
             'closingDay': _day('closingDay'),
             'dueDay': _day('dueDay'),
           };
@@ -1720,6 +1744,11 @@ class _RecordEditorState extends State<RecordEditor> {
             'amount': _money('amount'),
             'type': _value('type'),
             'accountGroup': _accountGroup,
+            'investmentClassification': 'manual',
+            if (_accountGroup == 'investment')
+              'investmentKind': _investmentKind,
+            if (_accountGroup == 'investment')
+              'investmentGroup': _investmentGroup,
             'method': _value('method'),
             'party': _kind == 'income' ? _value('party') : '',
             'category': _kind == 'expense'
@@ -1807,6 +1836,29 @@ class _RecordEditorState extends State<RecordEditor> {
                   ('general', 'Contas gerais'),
                   ('investment', 'Investimentos'),
                 ], (value) => _accountGroup = value),
+                if (_accountGroup == 'investment')
+                  _dropdown('Grupo de investimento', _investmentGroup, [
+                    ('portfolio', 'Carteira'),
+                    ('reserve', 'Reservas e porquinhos'),
+                  ], (value) => _investmentGroup = value),
+                if (_accountGroup == 'investment')
+                  _dropdown(
+                    'Tipo do movimento',
+                    _investmentKind,
+                    [
+                      ('contribution', 'Aporte'),
+                      ('redemption', 'Resgate'),
+                      ('yield', 'Rendimento'),
+                      ('other', 'Outro / revisar'),
+                    ],
+                    (value) {
+                      _investmentKind = value;
+                      if (value == 'contribution') _kind = 'expense';
+                      if (value == 'redemption' || value == 'yield') {
+                        _kind = 'income';
+                      }
+                    },
+                  ),
               ],
               if (collection == 'entries')
                 _dropdown('Movimento', _kind, [

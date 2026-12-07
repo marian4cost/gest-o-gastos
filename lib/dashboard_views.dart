@@ -19,6 +19,7 @@ class HomeDashboard extends StatelessWidget {
     required this.onCards,
     required this.onStatements,
     required this.onCash,
+    this.onCategories,
   });
   final Map<String, dynamic> ledger;
   final String month;
@@ -27,6 +28,7 @@ class HomeDashboard extends StatelessWidget {
   final VoidCallback onCards;
   final VoidCallback onStatements;
   final VoidCallback onCash;
+  final VoidCallback? onCategories;
 
   @override
   Widget build(BuildContext context) {
@@ -218,7 +220,31 @@ class HomeDashboard extends StatelessWidget {
         const SizedBox(height: 18),
         YieldChart(ledger: ledger, month: month, hideAmounts: hideAmounts),
         const SizedBox(height: 18),
-        CategoryDonut(categories: summary.categories, hideAmounts: hideAmounts),
+        Semantics(
+          button: true,
+          label: 'Organizar gastos por categoria',
+          child: InkWell(
+            onTap: onCategories,
+            borderRadius: BorderRadius.circular(24),
+            child: Column(
+              children: [
+                CategoryDonut(
+                  categories: summary.categories,
+                  hideAmounts: hideAmounts,
+                ),
+                const SizedBox(height: 6),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Text('Organizar categorias'),
+                    SizedBox(width: 8),
+                    NeoIcon(NeoSymbol.arrowRight, size: 18),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
         const SizedBox(height: 18),
         Row(
           children: [

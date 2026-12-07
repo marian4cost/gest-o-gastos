@@ -49,8 +49,26 @@ class LocalBackup {
           .toList();
     }
 
+    // Version-1 backups from older apps remain valid. New local collections
+    // are optional, but are preserved and validated whenever present.
+    for (final key in [
+      'categories',
+      'investmentPositions',
+      'investmentSnapshots',
+      'investmentNotes',
+    ]) {
+      if (!ledger.containsKey(key)) continue;
+      final value = ledger[key];
+      if (value is! List || value.any((item) => item is! Map)) {
+        throw FormatException('A lista "$key" está inválida.');
+      }
+      result[key] = value
+          .map((item) => Map<String, dynamic>.from(item as Map))
+          .toList();
+    }
+
     final ids = <String>{};
-    for (final key in keys) {
+    for (final key in result.keys) {
       for (final item in (result[key] as List).cast<Map<String, dynamic>>()) {
         final id = item['id'];
         if (id is! String || id.trim().isEmpty || !ids.add(id)) {
@@ -61,6 +79,54 @@ class LocalBackup {
       }
     }
 
+    for (final category in (result['categories'] as List? ?? [])) {
+      if (category['name'] is! String ||
+          (category['name'] as String).trim().isEmpty) {
+        throw const FormatException('Há uma categoria sem nome.');
+      }
+    }
+    final positionIds = <String>{};
+    for (final position in (result['investmentPositions'] as List? ?? [])) {
+      positionIds.add(position['id'] as String);
+      if (position['ticker'] is! String ||
+          (position['ticker'] as String).isEmpty ||
+          position['institution'] is! String) {
+        throw const FormatException('Há um investimento sem identificação.');
+      }
+    }
+    for (final snapshot in (result['investmentSnapshots'] as List? ?? [])) {
+      if (!positionIds.contains(snapshot['positionId'])) {
+        throw const FormatException(
+          'Há uma posição sem o investimento correspondente.',
+        );
+      }
+      _date(snapshot['capturedAt'], 'data da posição');
+      for (final key in [
+        'quantityMicros',
+        'averagePriceCents',
+        'costCents',
+        'currentValueCents',
+        'quoteCents',
+      ]) {
+        if (snapshot[key] != null) _nonNegativeInteger(snapshot[key], key);
+      }
+      if (snapshot['resultCents'] != null && snapshot['resultCents'] is! int) {
+        throw const FormatException('Resultado do investimento inválido.');
+      }
+    }
+
+    for (final note in (result['investmentNotes'] as List? ?? [])) {
+      if (note['institution'] is! String ||
+          note['settlementCents'] is! int ||
+          note['papers'] is! List ||
+          (note['papers'] as List).any((p) => p is! String)) {
+        throw const FormatException('Há uma nota de corretagem inválida.');
+      }
+      _date(note['settlementDate'], 'liquidação da nota');
+      if (note['operationDate'] != null) {
+        _date(note['operationDate'], 'operação da nota');
+      }
+    }
     final cards = (result['cards'] as List).cast<Map<String, dynamic>>();
     final cardIds = cards.map((card) => card['id'] as String).toSet();
     for (final card in cards) {
