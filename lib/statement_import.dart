@@ -283,8 +283,13 @@ StatementImportPlan planStatementImport(
     }
 
     final kind = row.cents > 0 ? 'income' : 'expense';
+    final investment = classifyInvestmentEntry({
+      'description': description,
+      'kind': kind,
+    });
+    final isInvestment = isInvestmentEntry(investment);
     final cardPayment = _looksLikeCardPayment(description);
-    if (cardPayment || _looksLikeOwnTransfer(description)) {
+    if (cardPayment || (!isInvestment && _looksLikeOwnTransfer(description))) {
       items.add(
         StatementImportItem(
           id: id,
@@ -353,13 +358,15 @@ StatementImportPlan planStatementImport(
         kind: accountAmbiguous ? 'review' : kind,
         note: accountAmbiguous
             ? 'Há lançamento manual igual sem conta identificada. Confira se é desta conta antes de importar.'
+            : isInvestment
+            ? 'Movimentação de investimento: ${investmentGroupOf(investment) == 'reserve' ? 'Reservas' : 'Carteira'}. Não compõe receitas ou despesas de consumo.${row.accountKey == null ? ' $sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.' : ''}'
             : row.accountKey == null
             ? '$sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.'
             : 'Lançamento liquidado importado do extrato.',
         selectable: !accountAmbiguous,
         record: accountAmbiguous
             ? null
-            : {
+            : classifyInvestmentEntry({
                 'id': id,
                 'kind': kind,
                 'date': row.date,
@@ -377,7 +384,7 @@ StatementImportPlan planStatementImport(
                 'statementImportId': id,
                 if (row.accountKey != null)
                   'statementAccountKey': row.accountKey,
-              },
+              }),
       ),
     );
   }

@@ -1,5 +1,9 @@
 import 'dart:math' as math;
 
+import 'investment_movements.dart';
+
+export 'investment_movements.dart';
+
 String _dateString(Object? date) {
   if (date is DateTime) {
     final local = date;
@@ -277,10 +281,14 @@ class MonthSummary {
 }
 
 MonthSummary monthSummary(Map<String, dynamic> state, String month) {
-  final direct = movements(state, month);
+  final direct = movements(
+    state,
+    month,
+  ).where((entry) => !isInvestmentEntry(entry)).toList();
   final invoiceItems = statements(state)
       .where((statement) => statement.month == month)
       .expand((statement) => statement.items)
+      .where((item) => !isInvestmentEntry(item.purchase))
       .toList();
   final incomes = direct.where((entry) => entry['kind'] == 'income').toList();
   final directExpenses = direct
@@ -495,6 +503,7 @@ List<FinanceInsight> insights(Map<String, dynamic> state, String month) {
   for (final entry
       in (state['entries'] as List? ?? const []).whereType<Map>()) {
     final map = Map<String, dynamic>.from(entry);
+    if (isInvestmentEntry(map)) continue;
     final key = _recurrenceKey(map['description'], map['cardId']);
     if (key.isEmpty) continue;
     candidates.putIfAbsent(key, () => []).add(map);
