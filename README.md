@@ -2,6 +2,10 @@
 
 App Flutter para Android que reúne receitas, despesas diretas, cartões e faturas. Os dados ficam no próprio aparelho.
 
+Na versão 3.1, **Gastos → Investimentos** separa Carteira, Reservas e Notas. Prints são lidos no aparelho e passam por uma prévia editável. A carteira guarda posições datadas e mostra barras clicáveis; resumos de corretagem ficam separados das quantidades e do consumo. A Home exclui movimentos de investimento dos totais de renda e de consumo. O gráfico de pizza abre a organização de categorias.
+
+Veja o [mapa de uso das novas funções](docs/mapa-de-uso-3.1.0.md), incluindo a importação de faturas com cadastro de cartão na própria prévia.
+
 ## Instalar e atualizar
 
 Baixe o APK da [release mais recente](https://github.com/marian4cost/gest-o-gastos/releases/latest) e confirme a instalação no Android. Em **Perfil → Verificar atualizações**, o app consulta o GitHub. Quando houver uma versão mais recente, toque em **Atualizar** e confirme no instalador do Android. A opção **Avisos de atualização** permite receber notificações quando o Android executar a consulta periódica e as notificações do app estiverem autorizadas.
@@ -60,7 +64,7 @@ Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com 
 Gere também o manifesto com Python 3.11 ou superior e anexe os dois arquivos ao mesmo rascunho antes de publicar a release estável mais recente.
 
 ```sh
-python3 tool/generate_update_manifest.py v3.0.0 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
+python3 tool/generate_update_manifest.py v3.1.0 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
 ```
 
 O atualizador lê `gestao-gastos-update.json` do download direto da release mais recente. Esse arquivo contém somente a tag, as notas, o nome, o tamanho e o SHA-256 do APK. Se o arquivo estiver ausente, o app consulta a API REST para manter a compatibilidade com releases anteriores.
