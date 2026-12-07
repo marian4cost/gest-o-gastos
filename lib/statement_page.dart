@@ -8,6 +8,10 @@ import 'design_system.dart';
 import 'app_preferences.dart';
 import 'statement_pdf_reader.dart';
 import 'statement_reader.dart';
+import 'statement_document.dart';
+import 'finance.dart';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 
 List<StatementRow> _parseStatement((Uint8List, String) input) =>
     readStatement(input.$1, input.$2);
@@ -46,6 +50,7 @@ class _StatementPageState extends State<StatementPage> {
   String? _cardId;
   String? _billMonth;
   String? _error;
+  StatementDocumentKind _documentKind = StatementDocumentKind.unknown;
   final Set<String> _excluded = {};
 
   void _changeOptions(VoidCallback change) {
@@ -73,6 +78,13 @@ class _StatementPageState extends State<StatementPage> {
         throw const FormatException('O seletor devolveu um arquivo inválido.');
       }
       final extension = name.toLowerCase();
+      final kind = identifyStatementDocument(
+        pdfText is String
+            ? pdfText
+            : bytes is Uint8List
+            ? utf8.decode(bytes, allowMalformed: true)
+            : '',
+      );
       final rows = switch ((extension.endsWith('.pdf'), pdfText, bytes)) {
         (true, final String text, _) => await compute(_parsePdfStatement, (
           text,
@@ -108,9 +120,20 @@ class _StatementPageState extends State<StatementPage> {
         _rows = rows;
         _fileRange = range;
         _range = range;
-        _cardStatement = extension.endsWith('.ofx') ? hasCard : null;
+        _documentKind = kind;
+        _cardStatement = extension.endsWith('.ofx')
+            ? hasCard
+            : switch (kind) {
+                StatementDocumentKind.account => false,
+                StatementDocumentKind.invoice => true,
+                _ => null,
+              };
         _billMonth = dates.last.substring(0, 7);
-        _positiveCharges = extension.endsWith('.csv');
+        _positiveCharges =
+            extension.endsWith('.csv') ||
+            kind == StatementDocumentKind.invoice &&
+                rows.where((row) => row.cents > 0).length >
+                    rows.where((row) => row.cents < 0).length;
       });
     } on PlatformException catch (error) {
       if (mounted) {
@@ -123,6 +146,115 @@ class _StatementPageState extends State<StatementPage> {
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Não foi possível interpretar o extrato.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _createCard() async {
+    final form = GlobalKey<FormState>();
+    var name = "";
+    var limit = "";
+    var closing = "";
+    var due = "";
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Cadastrar cartão'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: form,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Dê um nome ao cartão. Não precisamos do número, senha ou código de segurança.',
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    onChanged: (v) => name = v,
+                    decoration: const InputDecoration(
+                      labelText: 'Nome do cartão',
+                    ),
+                    maxLength: 60,
+                    validator: (v) => v == null || v.trim().isEmpty
+                        ? 'Informe o nome.'
+                        : null,
+                  ),
+                  TextFormField(
+                    onChanged: (v) => limit = v,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Limite (opcional)',
+                    ),
+                    validator: (v) =>
+                        v!.trim().isEmpty ||
+                            (parseMoney(v) != null && parseMoney(v)! >= 0)
+                        ? null
+                        : 'Informe um valor válido.',
+                  ),
+                  for (final field in [
+                    ('Fechamento (dia, opcional)', (String v) => closing = v),
+                    ('Vencimento (dia, opcional)', (String v) => due = v),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: TextFormField(
+                        onChanged: field.$2,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(labelText: field.$1),
+                        validator: (v) =>
+                            v!.trim().isEmpty ||
+                                ((int.tryParse(v) ?? 0) >= 1 &&
+                                    (int.tryParse(v) ?? 32) <= 31)
+                            ? null
+                            : 'Use um dia de 1 a 31.',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (form.currentState!.validate()) Navigator.pop(dialog, true);
+              },
+              child: const Text('Salvar cartão'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+      setState(() => _busy = true);
+      final next =
+          jsonDecode(jsonEncode(widget.ledger)) as Map<String, dynamic>;
+      final id =
+          'card-${sha256.convert(utf8.encode('${DateTime.now().microsecondsSinceEpoch}|$name'))}';
+      (next['cards'] as List).add({
+        'id': id,
+        'name': name.trim(),
+        'limit': parseMoney(limit) ?? 0,
+        'limitUnknown': limit.trim().isEmpty,
+        'closingDay': int.tryParse(closing),
+        'dueDay': int.tryParse(due),
+      });
+      await widget.onSave(next);
+      if (mounted) _changeOptions(() => _cardId = id);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Não foi possível salvar o cartão. Os registros anteriores foram preservados.',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -186,7 +318,11 @@ class _StatementPageState extends State<StatementPage> {
     }.toList()..sort();
     StatementImportPlan? plan;
     String? optionError;
-    if (rows != null &&
+    final accountAsInvoice =
+        _cardStatement == true &&
+        _documentKind == StatementDocumentKind.account;
+    if (!accountAsInvoice &&
+        rows != null &&
         range != null &&
         (_cardStatement == false ||
             _cardStatement == true && cardId != null && _billMonth != null)) {
@@ -245,6 +381,13 @@ class _StatementPageState extends State<StatementPage> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
+                        if (accountAsInvoice)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 12),
+                            child: Text(
+                              'Este arquivo é um extrato da conta. Ele mostra pagamentos de fatura, mas não as compras do cartão. Escolha Conta bancária ou envie a fatura detalhada do cartão.',
+                            ),
+                          ),
                         if (range != null) ...[
                           const SizedBox(height: 12),
                           OutlinedButton.icon(
@@ -290,8 +433,17 @@ class _StatementPageState extends State<StatementPage> {
                             const SizedBox(height: 12),
                             if (cards.isEmpty)
                               const Text(
-                                'Cadastre o cartão em Gastos → Cartão antes de importar a fatura.',
+                                'Cadastre o cartão aqui para continuar a prévia da fatura.',
                               ),
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _createCard,
+                              icon: const NeoIcon(NeoSymbol.add),
+                              label: Text(
+                                cards.isEmpty
+                                    ? 'Cadastrar cartão e continuar'
+                                    : 'Cadastrar outro cartão',
+                              ),
+                            ),
                             if (cards.isNotEmpty)
                               DropdownButtonFormField<String>(
                                 initialValue: cardId,
