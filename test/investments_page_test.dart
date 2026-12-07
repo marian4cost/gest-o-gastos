@@ -235,6 +235,7 @@ void main() {
               'accountGroup': 'investment',
               'investmentGroup': 'reserve',
               'investmentKind': 'contribution',
+              'status': 'settled',
             },
           ],
         },
@@ -268,6 +269,7 @@ void main() {
             'amount': 1000,
             'investmentGroup': 'reserve',
             'investmentKind': 'contribution',
+            'status': 'settled',
           },
           {
             'id': 'b',
@@ -277,6 +279,7 @@ void main() {
             'amount': 200,
             'investmentGroup': 'reserve',
             'investmentKind': 'redemption',
+            'status': 'settled',
           },
           {
             'id': 'c',
@@ -286,6 +289,7 @@ void main() {
             'amount': 100,
             'investmentGroup': 'reserve',
             'investmentKind': 'yield',
+            'status': 'settled',
           },
         ],
       }),
@@ -294,5 +298,125 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('7,00'), findsOneWidget);
     expect(find.textContaining('9,00'), findsNothing);
+  });
+  testWidgets('recurring reserve honors settled overrides and edits source', (
+    tester,
+  ) async {
+    Map<String, dynamic>? edited;
+    final source = <String, dynamic>{
+      'id': 'monthly',
+      'description': 'Reserva mensal',
+      'date': '2026-11-05',
+      'kind': 'expense',
+      'amount': 10000,
+      'status': 'settled',
+      'recurring': true,
+      'investmentGroup': 'reserve',
+      'investmentKind': 'contribution',
+      'overrides': {
+        '2026-12': {'amount': 15000, 'status': 'settled'},
+        '2027-01': {'amount': 90000, 'status': 'settled'},
+      },
+    };
+    await tester.pumpWidget(
+      host({
+        'entries': [source],
+      }, edit: (e) => edited = e),
+    );
+    await tester.tap(find.text('Reservas'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('250,00'), findsOneWidget);
+    expect(
+      find.textContaining(
+        RegExp(r'Variação anterior registrada: R\$\s*100,00'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Reserva mensal'), findsOneWidget);
+    expect(find.textContaining('05/12/2026'), findsOneWidget);
+    expect(find.textContaining('05/11/2026'), findsNothing);
+    await tester.ensureVisible(find.text('Reserva mensal'));
+    await tester.tap(find.text('Reserva mensal'));
+    expect(edited?['id'], 'monthly');
+    expect(edited?['date'], '2026-11-05');
+    expect(edited?['amount'], 10000);
+    expect(edited?['overrides'], source['overrides']);
+  });
+
+  testWidgets('pending recurrence stays visible without increasing reserve', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      host({
+        'entries': [
+          {
+            'id': 'pending',
+            'description': 'Aporte ainda pendente',
+            'date': '2026-11-05',
+            'kind': 'expense',
+            'amount': 10000,
+            'status': 'settled',
+            'recurring': true,
+            'investmentGroup': 'reserve',
+            'investmentKind': 'contribution',
+          },
+        ],
+      }),
+    );
+    await tester.tap(find.text('Reservas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Aporte ainda pendente'), findsOneWidget);
+    expect(
+      find.textContaining('05/12/2026 • Aporte • Pendente'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('200,00'), findsNothing);
+    expect(
+      find.textContaining(
+        RegExp(r'Variação anterior registrada: R\$\s*100,00'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('monthly general classification excludes reserve occurrence', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      host({
+        'entries': [
+          {
+            'id': 'excluded',
+            'description': 'Reserva reclassificada',
+            'date': '2026-11-05',
+            'kind': 'expense',
+            'amount': 10000,
+            'status': 'settled',
+            'recurring': true,
+            'investmentGroup': 'reserve',
+            'investmentKind': 'contribution',
+            'overrides': {
+              '2026-12': {
+                'investmentClassification': 'manual',
+                'accountGroup': 'general',
+                'status': 'settled',
+                'amount': 15000,
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await tester.tap(find.text('Reservas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reserva reclassificada'), findsNothing);
+    expect(find.text('Nenhum movimento neste período.'), findsOneWidget);
+    expect(find.textContaining('250,00'), findsNothing);
+    expect(
+      find.textContaining(
+        RegExp(r'Variação anterior registrada: R\$\s*100,00'),
+      ),
+      findsOneWidget,
+    );
   });
 }

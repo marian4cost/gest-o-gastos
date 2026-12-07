@@ -6,7 +6,7 @@ import 'package:intl/intl.dart';
 
 import 'design_system.dart';
 import 'brokerage_notes.dart';
-import 'finance.dart' show parseMoney;
+import 'finance.dart' show movements, parseMoney;
 import 'investment_movements.dart';
 import 'investment_portfolio.dart';
 
@@ -503,22 +503,47 @@ class _InvestmentsPageState extends State<InvestmentsPage> {
     );
   }
 
-  List<Map<String, dynamic>> _movements(String group) =>
-      investmentRecords(widget.ledger, 'entries')
-          .where((e) => investmentGroupOf(e) == group)
-          .map(classifyInvestmentEntry)
-          .toList();
+  String get _movementMonth =>
+      widget.referenceMonth ?? investmentDate(DateTime.now()).substring(0, 7);
+
+  List<Map<String, dynamic>> _movements(String group, {bool history = false}) {
+    final result = <Map<String, dynamic>>[];
+    for (final entry in investmentRecords(widget.ledger, 'entries')) {
+      final months = <String>{_movementMonth};
+      if (history) {
+        // Later recurring occurrences default to pending. Only the source month
+        // and explicitly overridden months can affect the effective balance.
+        // Visiting these sparse months preserves the entire history without an
+        // unbounded loop from the oldest source date to the selected month.
+        final date = '${entry['date']}';
+        if (validInvestmentDate(date)) months.add(date.substring(0, 7));
+        if (entry['recurring'] == true && entry['overrides'] is Map) {
+          for (final month in (entry['overrides'] as Map).keys) {
+            if (month is String &&
+                RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(month)) {
+              months.add(month);
+            }
+          }
+        }
+      }
+      for (final month in months) {
+        if (month.compareTo(_movementMonth) > 0) continue;
+        result.addAll(
+          movements({
+                'entries': [entry],
+              }, month)
+              .where((e) => investmentGroupOf(e) == group)
+              .where((e) => !history || e['status'] == 'settled')
+              .map(classifyInvestmentEntry),
+        );
+      }
+    }
+    return result;
+  }
 
   Widget _movementList(String group) {
-    final entries =
-        _movements(group)
-            .where(
-              (e) =>
-                  widget.referenceMonth == null ||
-                  '${e['date']}'.startsWith(widget.referenceMonth!),
-            )
-            .toList()
-          ..sort((a, b) => '${b['date']}'.compareTo('${a['date']}'));
+    final entries = _movements(group)
+      ..sort((a, b) => '${b['date']}'.compareTo('${a['date']}'));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -546,7 +571,11 @@ class _InvestmentsPageState extends State<InvestmentsPage> {
               child: ListTile(
                 onTap: widget.onEditMovement == null
                     ? null
-                    : () => widget.onEditMovement!(entry),
+                    : () => widget.onEditMovement!(
+                        investmentRecords(widget.ledger, 'entries').firstWhere(
+                          (source) => source['id'] == entry['sourceId'],
+                        ),
+                      ),
                 leading: NeoIcon(
                   group == 'reserve' ? NeoSymbol.wallet : NeoSymbol.investment,
                 ),
@@ -557,7 +586,7 @@ class _InvestmentsPageState extends State<InvestmentsPage> {
                     'redemption' => 'Resgate',
                     'yield' => 'Rendimento',
                     _ => 'Tipo não definido',
-                  }}',
+                  }}${entry['status'] == 'settled' ? '' : ' • Pendente'}',
                 ),
                 trailing: Text(
                   _money(entry['amount'] as int?, widget.hideAmounts),
@@ -569,7 +598,7 @@ class _InvestmentsPageState extends State<InvestmentsPage> {
   }
 
   Widget _reserveView() {
-    final all = _movements('reserve');
+    final all = _movements('reserve', history: true);
     var balance = 0;
     var balanceBefore = 0;
     var unclassified = 0;
@@ -617,7 +646,7 @@ class _InvestmentsPageState extends State<InvestmentsPage> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Aportes + rendimentos − resgates. Não inclui saldos sem lançamento.',
+                'Aportes + rendimentos − resgates pagos ou recebidos. Não inclui pendências nem saldos sem lançamento.',
               ),
               if (widget.referenceMonth != null)
                 Text(
