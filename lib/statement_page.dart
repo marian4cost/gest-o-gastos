@@ -7,6 +7,7 @@ import 'statement_import.dart';
 import 'design_system.dart';
 import 'app_preferences.dart';
 import 'statement_pdf_reader.dart';
+import 'mercado_pago_invoice.dart';
 import 'statement_reader.dart';
 import 'statement_document.dart';
 import 'finance.dart';
@@ -110,6 +111,9 @@ class _StatementPageState extends State<StatementPage> {
         );
       }
       final dates = rows.map((row) => row.date).toList()..sort();
+      final invoiceDueMonth = extension.endsWith('.pdf') && pdfText is String
+          ? mercadoPagoInvoiceDueMonth(pdfText)
+          : null;
       final range = DateTimeRange(
         start: DateTime.parse(dates.first),
         end: DateTime.parse(dates.last),
@@ -128,8 +132,9 @@ class _StatementPageState extends State<StatementPage> {
                 StatementDocumentKind.invoice => true,
                 _ => null,
               };
-        _billMonth = dates.last.substring(0, 7);
+        _billMonth = invoiceDueMonth ?? dates.last.substring(0, 7);
         _positiveCharges =
+            invoiceDueMonth != null ||
             extension.endsWith('.csv') ||
             kind == StatementDocumentKind.invoice &&
                 rows.where((row) => row.cents > 0).length >

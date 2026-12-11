@@ -32,7 +32,7 @@ class StatementRow {
   /// One-based source line where the transaction starts.
   final int line;
 
-  /// True only when the OFX response explicitly uses its credit-card shape.
+  /// True when the document explicitly identifies credit-card movements.
   final bool isCreditCard;
 }
 
