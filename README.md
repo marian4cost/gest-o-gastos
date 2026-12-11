@@ -34,6 +34,8 @@ A importação lê as abas de meses e a área de cartões. Abas de modelo, inves
 
 O app lê o arquivo e grava os lançamentos no aparelho após sua confirmação. O leitor de PDF reconhece os modelos de extrato de conta do Nubank, Inter e Mercado Pago, incluindo datas agrupadas, descrições em mais de uma linha e colunas de valor e saldo. Saldos, resumos e totais não viram lançamentos. PDFs digitalizados, protegidos por senha ou com um formato ambíguo exigem outra exportação em OFX ou CSV. No caso de arquivos sem identificação de origem, o app compara data, descrição e valor para evitar duplicatas. Importar o mesmo arquivo novamente não gera novos lançamentos.
 
+Para a **fatura PDF do Mercado Pago**, envie o documento completo com a área **Detalhes de consumo**. O app reconhece o mês pelo vencimento e reúne as seções de cartão físico e virtual na mesma fatura. Selecione o cartão cadastrado ou use **Cadastrar cartão e continuar**, confira as compras e toque em **Confirmar importação**. Pagamentos e estornos ficam em revisão; resumos, subtotais e demonstrativos de parcelas futuras não viram compras. Uma fatura quitada ainda pode conter compras para importar. Se o subtotal de uma seção não conferir, o app pede que você confira o PDF antes de salvar.
+
 ## Acompanhar gastos
 
 - **Início** reúne faturas, entradas e saídas pagas, movimento líquido, evolução do caixa e distribuição dos gastos por categoria.
@@ -64,7 +66,7 @@ Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com 
 Gere também o manifesto com Python 3.11 ou superior e anexe os dois arquivos ao mesmo rascunho antes de publicar a release estável mais recente.
 
 ```sh
-python3 tool/generate_update_manifest.py v3.1.0 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
+python3 tool/generate_update_manifest.py v3.1.1 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
 ```
 
 O atualizador lê `gestao-gastos-update.json` do download direto da release mais recente. Esse arquivo contém somente a tag, as notas, o nome, o tamanho e o SHA-256 do APK. Se o arquivo estiver ausente, o app consulta a API REST para manter a compatibilidade com releases anteriores.
