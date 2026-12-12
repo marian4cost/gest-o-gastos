@@ -36,6 +36,16 @@ O app lê o arquivo e grava os lançamentos no aparelho após sua confirmação.
 
 Para a **fatura PDF do Mercado Pago**, envie o documento completo com a área **Detalhes de consumo**. O app reconhece o mês pelo vencimento e reúne as seções de cartão físico e virtual na mesma fatura. Selecione o cartão cadastrado ou use **Cadastrar cartão e continuar**, confira as compras e toque em **Confirmar importação**. Pagamentos e estornos ficam em revisão; resumos, subtotais e demonstrativos de parcelas futuras não viram compras. Uma fatura quitada ainda pode conter compras para importar. Se o subtotal de uma seção não conferir, o app pede que você confira o PDF antes de salvar.
 
+A **fatura PDF do Nubank** com a área **Transações** também é reconhecida: compras, financiamentos e pagamentos são separados; explicações de juros e simulações futuras não viram compras. O mês vem do vencimento. Se o próprio documento tiver diferença de arredondamento de até dois centavos entre linhas e resumo, a prévia avisa e mantém os valores impressos. Diferenças maiores ou dados incompletos bloqueiam a leitura. Saldo anterior e baixas de fatura exigem conferência em **Gastos → Cartão**.
+
+## Transferências entre suas contas
+
+Use seu **nome completo em Perfil → Editar perfil**. A comparação considera o destinatário exato das transferências, com normalização de maiúsculas e acentos. Apenas o primeiro nome, um nome parcial, nomes de lojas e o titular de um documento de outra pessoa não definem uma transferência própria.
+
+Transferências de conta para você ficam fora de receitas, despesas e gráficos. Os registros anteriores continuam no histórico, e uma mudança no nome do perfil atualiza a análise sem apagar lançamentos. Para uma grafia diferente usada pelo banco, abra **Perfil → Extratos → Importar extrato → Transferências próprias** e informe somente nomes adicionais seus. Para corrigir um caso individual, edite o registro e use **Transferência entre minhas contas**.
+
+No cartão, o principal identificado da transferência deixa de ser consumo; **a dívida integral permanece na fatura**. Juros e IOF discriminados continuam como despesa. A fatura não é conectada ao banco nem paga automaticamente. Cada importação continua dependendo da sua conferência e confirmação.
+
 ## Acompanhar gastos
 
 - **Início** reúne faturas, entradas e saídas pagas, movimento líquido, evolução do caixa e distribuição dos gastos por categoria.
@@ -66,7 +76,7 @@ Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com 
 Gere também o manifesto com Python 3.11 ou superior e anexe os dois arquivos ao mesmo rascunho antes de publicar a release estável mais recente.
 
 ```sh
-python3 tool/generate_update_manifest.py v3.1.1 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
+python3 tool/generate_update_manifest.py v3.1.2 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
 ```
 
 O atualizador lê `gestao-gastos-update.json` do download direto da release mais recente. Esse arquivo contém somente a tag, as notas, o nome, o tamanho e o SHA-256 do APK. Se o arquivo estiver ausente, o app consulta a API REST para manter a compatibilidade com releases anteriores.
