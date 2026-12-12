@@ -53,6 +53,8 @@ class _ProfilePageState extends State<ProfilePage> {
           initialValue: editedName,
           autofocus: true,
           maxLength: 40,
+          autocorrect: false,
+          enableSuggestions: false,
           textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(labelText: 'Nome de perfil'),
           onChanged: (value) => editedName = value,

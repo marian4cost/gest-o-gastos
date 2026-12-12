@@ -301,6 +301,8 @@ class _StatementPageState extends State<StatementPage> {
                 TextFormField(
                   initialValue: input,
                   onChanged: (value) => input = value,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   minLines: 2,
                   maxLines: 5,
                   decoration: InputDecoration(
