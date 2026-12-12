@@ -18,6 +18,9 @@ class StatementRow {
     required this.accountKey,
     required this.line,
     this.isCreditCard = false,
+    this.ownTransfer = false,
+    this.financedTransfer = false,
+    this.transferPrincipal,
   });
 
   /// Date in YYYY-MM-DD form.
@@ -34,6 +37,11 @@ class StatementRow {
 
   /// True when the document explicitly identifies credit-card movements.
   final bool isCreditCard;
+  final bool ownTransfer;
+  final bool financedTransfer;
+
+  /// Principal in this row, excluding financing charges, in cents.
+  final int? transferPrincipal;
 }
 
 /// Reads OFX 1 SGML, OFX 2 XML, or a delimited CSV bank/card statement.

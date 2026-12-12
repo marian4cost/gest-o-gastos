@@ -1,6 +1,7 @@
 import 'package:gestao_gastos/statement_reader.dart';
 import 'package:gestao_gastos/nubank_pdf_parser.dart';
 import 'mercado_pago_invoice.dart';
+import 'nubank_invoice.dart';
 
 /// Reads supported bank-statement layouts from text extracted from a PDF.
 /// Text extraction itself is performed by the caller. Date groups and wrapped
@@ -13,6 +14,8 @@ List<StatementRow> readPdfStatement(String text, String fileName) {
   }
   final mercadoPagoRows = tryReadMercadoPagoInvoice(text, fileName);
   if (mercadoPagoRows != null) return mercadoPagoRows;
+  final nubankInvoiceRows = tryReadNubankInvoice(text, fileName);
+  if (nubankInvoiceRows != null) return nubankInvoiceRows;
   final nubankRows = tryReadNubankPdfStatement(text, fileName);
   if (nubankRows != null) return nubankRows;
   final lines = text

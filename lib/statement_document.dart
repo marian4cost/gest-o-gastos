@@ -1,8 +1,11 @@
+import 'nubank_invoice.dart';
+
 enum StatementDocumentKind { account, invoice, unknown }
 
 /// Only explicit document headings decide the source; a bill payment in a
 /// checking-account statement is never evidence of the individual purchases.
 StatementDocumentKind identifyStatementDocument(String text) {
+  if (isNubankInvoice(text)) return StatementDocumentKind.invoice;
   final normalized = text
       .toLowerCase()
       .replaceAll(RegExp('[áàãâä]'), 'a')
