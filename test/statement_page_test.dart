@@ -97,7 +97,9 @@ void main() {
       expect(await prefs.getString('gastos.ledger.v2'), isNull);
       expect(find.textContaining('3 selecionado(s)'), findsOneWidget);
 
-      await tester.tap(find.textContaining('Farmácia QA'));
+      await tester.ensureVisible(find.textContaining('Farmácia QA'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Farmácia QA').hitTestable());
       await tester.pump();
       expect(find.textContaining('2 selecionado(s)'), findsOneWidget);
       await tester.tap(find.text('Confirmar importação'));

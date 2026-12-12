@@ -108,6 +108,8 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   static const _key = 'gastos.ledger.v2';
   final _prefs = SharedPreferencesAsync();
   Record _ledger = emptyLedger();
+  Record get _analysisLedger =>
+      analysisLedgerForProfile(_ledger, _preferences.name);
   String _month = monthOf(iso(DateTime.now()));
   int _page = 0;
   int _expensesTab = 0;
@@ -189,7 +191,9 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     }
     _saving = true;
     try {
-      final classified = classifyLedgerInvestments(next);
+      final persistent = Map<String, dynamic>.from(next)
+        ..remove('_profileName');
+      final classified = classifyLedgerInvestments(persistent);
       await _prefs.setString(_key, jsonEncode(classified));
       if (mounted) setState(() => _ledger = classified);
       _feedback();
@@ -402,6 +406,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           reference: _month,
           bill: bill,
           defaults: defaults,
+          ownNames: ownTransferNames(_analysisLedger),
         ),
       ),
     );
@@ -724,6 +729,11 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                     [
                       dateLabel(e['date'] as String),
                       if (e['recurring'] == true) 'Mensal',
+                      if (isOwnTransfer(
+                        e,
+                        names: ownTransferNames(_analysisLedger),
+                      ))
+                        'Transferência própria · fora de ganhos/gastos',
                       if ((e['category'] ?? '') != '') e['category'],
                       e['status'] == 'settled'
                           ? (kind == 'income' ? 'Recebido' : 'Pago')
@@ -1033,7 +1043,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   }
 
   Widget _activityFeed({bool all = false}) => ActivityFeed(
-    ledger: _ledger,
+    ledger: _analysisLedger,
     month: all ? null : _month,
     hideAmounts: _preferences.hideAmounts,
     onEntry: (entry) => _edit('entries', entry),
@@ -1100,7 +1110,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     if (_expensesTab == 1) ..._cards(),
     if (_expensesTab == 2)
       InvestmentsPage(
-        ledger: _ledger,
+        ledger: _analysisLedger,
         hideAmounts: _preferences.hideAmounts,
         referenceMonth: _month,
         onSave: _save,
@@ -1116,7 +1126,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
   Future<void> _openCategories() => Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => CategoriesPage(
-        ledger: _ledger,
+        ledger: _analysisLedger,
         month: _month,
         hideAmounts: _preferences.hideAmounts,
         onSave: _save,
@@ -1278,7 +1288,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                         Expanded(
                           child: _importingStatement
                               ? StatementPage(
-                                  ledger: _ledger,
+                                  ledger: _analysisLedger,
                                   referenceMonth: _month,
                                   onSave: _save,
                                 )
@@ -1323,7 +1333,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
                         _monthSelector(),
                         if (_page == 0)
                           HomeDashboard(
-                            ledger: _ledger,
+                            ledger: _analysisLedger,
                             month: _month,
                             name: _preferences.name,
                             hideAmounts: _preferences.hideAmounts,
@@ -1471,6 +1481,7 @@ class RecordEditor extends StatefulWidget {
     required this.reference,
     this.bill,
     this.defaults,
+    this.ownNames = const [],
   });
   final String collection;
   final Record? item;
@@ -1478,6 +1489,7 @@ class RecordEditor extends StatefulWidget {
   final String reference;
   final FinanceStatement? bill;
   final Record? defaults;
+  final List<String> ownNames;
 
   @override
   State<RecordEditor> createState() => _RecordEditorState();
@@ -1491,6 +1503,8 @@ class _RecordEditorState extends State<RecordEditor> {
   late String _date;
   late String _card;
   late bool _recurring;
+  late bool _ownTransfer;
+  bool _ownTransferChanged = false;
   late String _accountGroup;
   late String _investmentGroup;
   late String _investmentKind;
@@ -1516,6 +1530,10 @@ class _RecordEditorState extends State<RecordEditor> {
         (_kind == 'expense' ? 'contribution' : 'other');
     _status = item['status'] as String? ?? 'settled';
     _recurring = item['recurring'] == true;
+    _ownTransfer = isOwnTransfer(
+      Map<String, dynamic>.from(item),
+      names: widget.ownNames,
+    );
     _date =
         item['date'] as String? ??
         (widget.collection == 'payments'
@@ -1710,6 +1728,8 @@ class _RecordEditorState extends State<RecordEditor> {
             'amount': amount,
             'count': count,
             'firstMonth': first,
+            if (_ownTransferChanged || item.containsKey('ownTransfer'))
+              'ownTransfer': _ownTransfer,
           };
         case 'payments':
           final bill = widget.bill!;
@@ -1758,6 +1778,8 @@ class _RecordEditorState extends State<RecordEditor> {
                 : '',
             'status': _status,
             'recurring': _recurring,
+            if (_ownTransferChanged || item.containsKey('ownTransfer'))
+              'ownTransfer': _ownTransfer,
             'overrides': _recurring && item['date'] == _date
                 ? item['overrides']
                 : null,
@@ -1899,6 +1921,20 @@ class _RecordEditorState extends State<RecordEditor> {
                 required: true,
                 numeric: true,
               ),
+              if (collection == 'entries' || collection == 'purchases')
+                SwitchListTile(
+                  title: const Text('Transferência entre minhas contas'),
+                  subtitle: Text(
+                    collection == 'purchases'
+                        ? 'Principal fora dos gastos; dívida integral mantida na fatura. Encargos identificados continuam como despesa.'
+                        : 'Fora de ganhos, gastos e gráficos. O registro permanece no histórico.',
+                  ),
+                  value: _ownTransfer,
+                  onChanged: (value) => setState(() {
+                    _ownTransfer = value;
+                    _ownTransferChanged = true;
+                  }),
+                ),
               if (collection == 'purchases' ||
                   collection == 'entries' && _kind == 'expense')
                 _text(

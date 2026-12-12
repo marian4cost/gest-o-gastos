@@ -49,6 +49,7 @@ class StatementImportPlan {
       next.putIfAbsent(key, () => <dynamic>[]);
     }
 
+    next.remove('_profileName');
     final entries = next['entries'] as List;
     final purchases = next['purchases'] as List;
     final selectedItems = items.where(
@@ -141,6 +142,17 @@ StatementImportPlan planStatementImport(
 
   for (final row in periodRows) {
     final description = row.description.trim();
+    final transferData = <String, dynamic>{
+      'description': description,
+      if (row.ownTransfer) 'ownTransfer': true,
+      if (row.financedTransfer) 'financedTransfer': true,
+      if (row.transferPrincipal != null)
+        'transferPrincipal': row.transferPrincipal,
+    };
+    final ownTransfer = isOwnTransfer(
+      transferData,
+      names: ownTransferNames(ledger),
+    );
     final normalized = _normalize(description);
     final externalId = row.externalId?.trim() ?? '';
     final fingerprint = [
@@ -262,8 +274,9 @@ StatementImportPlan planStatementImport(
           date: row.date,
           cents: row.cents,
           kind: 'purchase',
-          note:
-              'Compra avulsa nesta fatura. Confira se a parcela já foi registrada.',
+          note: ownTransfer
+              ? 'Transferência própria: principal fora dos gastos; juros e IOF continuam nas despesas. Valor integral mantido na fatura.'
+              : 'Compra avulsa nesta fatura. Confira se a parcela já foi registrada.',
           selectable: true,
           record: {
             'id': id,
@@ -275,6 +288,10 @@ StatementImportPlan planStatementImport(
             'count': 1,
             'firstMonth': billMonth,
             'statementImportId': id,
+            if (row.financedTransfer) 'financedTransfer': true,
+            if (row.transferPrincipal != null)
+              'transferPrincipal': row.transferPrincipal,
+            if (row.ownTransfer) 'ownTransfer': true,
             if (row.accountKey != null) 'statementAccountKey': row.accountKey,
           },
         ),
@@ -289,7 +306,9 @@ StatementImportPlan planStatementImport(
     });
     final isInvestment = isInvestmentEntry(investment);
     final cardPayment = _looksLikeCardPayment(description);
-    if (cardPayment || (!isInvestment && _looksLikeOwnTransfer(description))) {
+    if (cardPayment ||
+        (!isInvestment &&
+            (ownTransfer || _looksLikeOwnTransfer(description)))) {
       items.add(
         StatementImportItem(
           id: id,
@@ -454,6 +473,11 @@ String _normalize(Object? text) => (text ?? '')
 
 bool _looksLikeCardPayment(String description) {
   final text = _normalize(description);
+  if (RegExp(
+    r'^pagamento em \d{1,2} (jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)\b',
+  ).hasMatch(text)) {
+    return true;
+  }
   return RegExp(
     r'\b(pagamento|pagto|pgto|liquidacao|liquidar)\b.*\b(fatura|cartao|cartao de credito)\b|\b(fatura|cartao de credito)\b.*\b(pagamento|pagto|pgto)\b',
   ).hasMatch(text);

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'own_transfers.dart';
 
 /// Manual, local-file backup transport. Saving and restoring remain explicit
 /// user actions through Android's document picker.
@@ -178,6 +179,15 @@ class LocalBackup {
       _month(payment['month'], 'mês da fatura');
       _date(payment['date'], 'data do pagamento');
       _positiveInteger(payment['amount'], 'valor do pagamento');
+    }
+    if (ledger.containsKey('ownTransferNames')) {
+      final aliases = ledger['ownTransferNames'];
+      if (aliases is! List || aliases.any((name) => name is! String)) {
+        throw const FormatException(
+          'Os nomes de transferências próprias estão inválidos.',
+        );
+      }
+      result['ownTransferNames'] = validateOwnTransferNames(aliases.join('\n'));
     }
     return result;
   }

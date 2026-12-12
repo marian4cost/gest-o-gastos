@@ -8,6 +8,7 @@ import 'design_system.dart';
 import 'app_preferences.dart';
 import 'statement_pdf_reader.dart';
 import 'mercado_pago_invoice.dart';
+import 'nubank_invoice.dart';
 import 'statement_reader.dart';
 import 'statement_document.dart';
 import 'finance.dart';
@@ -51,6 +52,7 @@ class _StatementPageState extends State<StatementPage> {
   String? _cardId;
   String? _billMonth;
   String? _error;
+  String? _invoiceNotice;
   StatementDocumentKind _documentKind = StatementDocumentKind.unknown;
   final Set<String> _excluded = {};
 
@@ -112,8 +114,13 @@ class _StatementPageState extends State<StatementPage> {
       }
       final dates = rows.map((row) => row.date).toList()..sort();
       final invoiceDueMonth = extension.endsWith('.pdf') && pdfText is String
-          ? mercadoPagoInvoiceDueMonth(pdfText)
+          ? mercadoPagoInvoiceDueMonth(pdfText) ??
+                nubankInvoiceDueMonth(pdfText)
           : null;
+      final nubank = pdfText is String && isNubankInvoice(pdfText);
+      final rounding = nubank
+          ? nubankInvoiceRoundingDifference(pdfText, rows)
+          : 0;
       final range = DateTimeRange(
         start: DateTime.parse(dates.first),
         end: DateTime.parse(dates.last),
@@ -125,6 +132,9 @@ class _StatementPageState extends State<StatementPage> {
         _fileRange = range;
         _range = range;
         _documentKind = kind;
+        _invoiceNotice = nubank
+            ? '${rounding != 0 ? 'O PDF tem uma diferença de arredondamento de ${rounding.abs()} centavo(s) entre as linhas e o resumo. Mantivemos cada valor impresso. ' : ''}Saldo anterior e pagamentos não são novas compras. Registre a baixa da fatura em Gastos → Cartão.'
+            : null;
         _cardStatement = extension.endsWith('.ofx')
             ? hasCard
             : switch (kind) {
@@ -266,6 +276,77 @@ class _StatementPageState extends State<StatementPage> {
     }
   }
 
+  Future<void> _configureOwnTransfers() async {
+    var input = (widget.ledger['ownTransferNames'] as List? ?? [])
+        .whereType<String>()
+        .join('\n');
+    String? validation;
+    final names = await showDialog<List<String>>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Transferências próprias'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Usamos sempre seu nome completo do Perfil para identificar transferências entre suas contas. Se o banco usar outra grafia, informe nomes adicionais abaixo. Registros antigos permanecem no histórico, fora de ganhos e gastos. No cartão, a dívida e os encargos continuam na fatura. Não inclua nomes de outras pessoas.',
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Nome do perfil: ${widget.ledger['_profileName'] ?? AppPreferences.instance.name}',
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: input,
+                  onChanged: (value) => input = value,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: InputDecoration(
+                    labelText: 'Nomes adicionais, um por linha (opcional)',
+                    errorText: validation,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                try {
+                  Navigator.pop(dialog, validateOwnTransferNames(input));
+                } on FormatException catch (e) {
+                  update(() => validation = e.message);
+                }
+              },
+              child: const Text('Salvar nomes'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (names == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onSave({...widget.ledger, 'ownTransferNames': names});
+      if (mounted) _changeOptions(() {});
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Não foi possível salvar os nomes. Seus dados foram preservados.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _pickRange() async {
     final available = _fileRange!;
     final selection = await showDateRangePicker(
@@ -371,6 +452,16 @@ class _StatementPageState extends State<StatementPage> {
                           'Importe o extrato final do Nubank, Inter ou Mercado Pago em PDF com texto, OFX ou CSV. Confira a prévia antes de salvar.',
                         ),
                         const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : _configureOwnTransfers,
+                          icon: const NeoIcon(NeoSymbol.activity),
+                          label: const Text('Transferências próprias'),
+                        ),
+                        if (_invoiceNotice != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(_invoiceNotice!),
+                          ),
                         FilledButton.tonalIcon(
                           onPressed: _busy ? null : _readFile,
                           icon: const NeoIcon(NeoSymbol.upload),

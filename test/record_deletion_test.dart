@@ -263,7 +263,8 @@ void main() {
     await tester.tap(find.text('Despesa de teste'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Remover registro'));
-    await tester.tap(find.text('Remover registro'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remover registro').hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('Remover registro?'), findsOneWidget);
     await tester.tap(find.text('Remover'));

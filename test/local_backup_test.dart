@@ -14,6 +14,52 @@ void main() {
         .setMockMethodCallHandler(_channel, null);
   });
 
+  test(
+    'local copy preserves own-transfer names and principal without analysis identity',
+    () async {
+      String? saved;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'exportLedger') {
+              saved = call.arguments as String;
+              return true;
+            }
+            return saved;
+          });
+      final ledger = <String, dynamic>{
+        'cards': [
+          {'id': 'c', 'name': 'Cartão fictício', 'limit': 0},
+        ],
+        'entries': [],
+        'payments': [],
+        'purchases': [
+          {
+            'id': 'p',
+            'cardId': 'c',
+            'date': '2026-11-01',
+            'description': 'Transferência própria',
+            'amount': 11000,
+            'firstMonth': '2026-11',
+            'count': 1,
+            'ownTransfer': true,
+            'transferPrincipal': 10000,
+          },
+        ],
+        'ownTransferNames': ['Maria Pessoa Fictícia'],
+        '_profileName': 'Identidade transitória',
+      };
+      await LocalBackup.exportLedger(ledger);
+      final restored = await LocalBackup.importLedger();
+      expect(restored!['ownTransferNames'], ['Maria Pessoa Fictícia']);
+      expect(
+        (restored['purchases'] as List).single['transferPrincipal'],
+        10000,
+      );
+      expect(restored.containsKey('_profileName'), isFalse);
+      expect(ledger.containsKey('_profileName'), isTrue);
+    },
+  );
+
   test('exports the validated ledger in a versioned JSON envelope', () async {
     String? saved;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

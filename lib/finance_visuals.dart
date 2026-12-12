@@ -66,7 +66,10 @@ class YieldChart extends StatelessWidget {
     final outgoing = List<int>.filled(daysInMonth, 0);
 
     for (final entry in movements(ledger, parsedMonth)) {
-      if (isInvestmentEntry(entry)) continue;
+      if (isInvestmentEntry(entry) ||
+          isOwnTransfer(entry, names: ownTransferNames(ledger))) {
+        continue;
+      }
       if (entry['status'] != 'settled') continue;
       final date = DateTime.tryParse(entry['date']?.toString() ?? '');
       if (date == null || monthOf(date) != parsedMonth) continue;

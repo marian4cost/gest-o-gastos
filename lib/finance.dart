@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
 import 'investment_movements.dart';
+import 'own_transfers.dart';
 
 export 'investment_movements.dart';
+export 'own_transfers.dart';
 
 String _dateString(Object? date) {
   if (date is DateTime) {
@@ -281,10 +283,13 @@ class MonthSummary {
 }
 
 MonthSummary monthSummary(Map<String, dynamic> state, String month) {
-  final direct = movements(
-    state,
-    month,
-  ).where((entry) => !isInvestmentEntry(entry)).toList();
+  final direct = movements(state, month)
+      .where(
+        (entry) =>
+            !isInvestmentEntry(entry) &&
+            !isOwnTransfer(entry, names: ownTransferNames(state)),
+      )
+      .toList();
   final invoiceItems = statements(state)
       .where((statement) => statement.month == month)
       .expand((statement) => statement.items)
@@ -303,7 +308,17 @@ MonthSummary monthSummary(Map<String, dynamic> state, String month) {
         0,
         (sum, entry) => sum + _number(entry['amount']),
       ) +
-      invoiceItems.fold<int>(0, (sum, item) => sum + item.amount);
+      invoiceItems.fold<int>(
+        0,
+        (sum, item) =>
+            sum +
+            consumptionAmount(
+              item.purchase,
+              item.amount,
+              names: ownTransferNames(state),
+              installmentNumber: item.number,
+            ),
+      );
   final cashIn = incomes
       .where((entry) => entry['status'] == 'settled')
       .fold<int>(0, (sum, entry) => sum + _number(entry['amount']));
@@ -325,11 +340,18 @@ MonthSummary monthSummary(Map<String, dynamic> state, String month) {
         (categories[category] ?? 0) + _number(entry['amount']);
   }
   for (final item in invoiceItems) {
+    final consumed = consumptionAmount(
+      item.purchase,
+      item.amount,
+      names: ownTransferNames(state),
+      installmentNumber: item.number,
+    );
+    if (consumed == 0) continue;
     final category =
         (item.purchase['category']?.toString().trim().isNotEmpty ?? false)
         ? item.purchase['category'].toString()
         : 'Sem categoria';
-    categories[category] = (categories[category] ?? 0) + item.amount;
+    categories[category] = (categories[category] ?? 0) + consumed;
   }
   return MonthSummary(
     income: income,
@@ -503,7 +525,10 @@ List<FinanceInsight> insights(Map<String, dynamic> state, String month) {
   for (final entry
       in (state['entries'] as List? ?? const []).whereType<Map>()) {
     final map = Map<String, dynamic>.from(entry);
-    if (isInvestmentEntry(map)) continue;
+    if (isInvestmentEntry(map) ||
+        isOwnTransfer(map, names: ownTransferNames(state))) {
+      continue;
+    }
     final key = _recurrenceKey(map['description'], map['cardId']);
     if (key.isEmpty) continue;
     candidates.putIfAbsent(key, () => []).add(map);

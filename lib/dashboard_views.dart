@@ -211,7 +211,16 @@ class HomeDashboard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                'Compras e parcelas com vencimento neste mês',
+                bills
+                        .expand((bill) => bill.items)
+                        .any(
+                          (item) => isOwnTransfer(
+                            item.purchase,
+                            names: ownTransferNames(ledger),
+                          ),
+                        )
+                    ? 'Inclui transferências no crédito. O principal próprio fica fora dos gastos; a dívida continua na fatura.'
+                    : 'Compras e parcelas com vencimento neste mês',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -382,7 +391,9 @@ class _ActivityBodyState extends State<_ActivityBody> {
         date: e['date'] as String,
         description: e['description'] as String,
         kind: e['kind'] == 'income' ? 'Entradas' : 'Saídas',
-        category: (e['category']?.toString().isNotEmpty ?? false)
+        category: isOwnTransfer(e, names: ownTransferNames(ledger))
+            ? 'Transferência própria · fora de ganhos/gastos'
+            : (e['category']?.toString().isNotEmpty ?? false)
             ? e['category'].toString()
             : (e['method'] ?? '').toString(),
         amount: e['amount'] as int,
@@ -417,7 +428,8 @@ class _ActivityBodyState extends State<_ActivityBody> {
         date: e['date'] as String,
         description: e['description'] as String,
         kind: 'Cartão',
-        category: '${card?['name'] ?? 'Cartão'} · ${e['count']} parcela(s)',
+        category:
+            '${card?['name'] ?? 'Cartão'} · ${e['count']} parcela(s)${isOwnTransfer(e, names: ownTransferNames(ledger)) ? ' · Transferência própria: principal fora dos gastos' : ''}',
         amount: e['amount'] as int,
         open: () => widget.onPurchase(e),
       ));

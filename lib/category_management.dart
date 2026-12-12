@@ -51,7 +51,11 @@ List<CategoryExpense> categoryExpenses(
       'entries': [source],
     }, month);
     for (final entry in occurrence) {
-      if (entry['kind'] != 'expense' || isInvestmentEntry(entry)) continue;
+      if (entry['kind'] != 'expense' ||
+          isInvestmentEntry(entry) ||
+          isOwnTransfer(entry, names: ownTransferNames(ledger))) {
+        continue;
+      }
       result.add(
         CategoryExpense(
           key: 'entries:$index',
@@ -77,6 +81,13 @@ List<CategoryExpense> categoryExpenses(
     });
     for (final item
         in bills.where((b) => b.month == month).expand((b) => b.items)) {
+      final consumed = consumptionAmount(
+        purchase,
+        item.amount,
+        names: ownTransferNames(ledger),
+        installmentNumber: item.number,
+      );
+      if (consumed == 0) continue;
       result.add(
         CategoryExpense(
           key: 'purchases:$index',
@@ -84,7 +95,7 @@ List<CategoryExpense> categoryExpenses(
           index: index,
           description: (purchase['description'] ?? 'Compra').toString(),
           category: categoryBucket(purchase['category']),
-          amount: item.amount,
+          amount: consumed,
           recurring: false,
           installment: '${item.number}/${purchase['count'] ?? 1}',
         ),

@@ -86,6 +86,32 @@ void main() {
     messenger.setMockMethodCallHandler(_profile, null);
   });
 
+  testWidgets(
+    'profile full name reclassifies old own transfers without rewriting data',
+    (tester) async {
+      final ledger = _ledger([
+        _entry(
+          id: 'own-existing',
+          description: 'Pix enviado Maria Pessoa Fictícia - Banco fictício',
+          kind: 'expense',
+          amount: 100001,
+        ),
+      ]);
+      final storage = await _start(tester, ledger: ledger);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final before = await storage.getString(_ledgerKey);
+      expect(find.textContaining('1.000,01'), findsWidgets);
+      await AppPreferences.instance.update(name: 'Maria Pessoa Fictícia');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1.000,01'), findsNothing);
+      expect(await storage.getString(_ledgerKey), before);
+      await AppPreferences.instance.update(name: 'Maria');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1.000,01'), findsWidgets);
+      expect(await storage.getString(_ledgerKey), before);
+    },
+  );
+
   testWidgets('privacy masks home and activity amounts after saved setting', (
     tester,
   ) async {
