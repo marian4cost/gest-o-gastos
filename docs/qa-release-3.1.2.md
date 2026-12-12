@@ -37,8 +37,8 @@ Pilha de validação de 12/12/2026 para fatura Nubank e transferências própria
 - [x] Oficial 3.1.2+10 instalado por USB sobre a versão anterior, sem desinstalar. Cópias locais antes/depois integralmente iguais, preservando lançamentos, cartão, compras e categorias existentes.
 - [x] Nome completo confirmado no Perfil; os totais reais de novembro conferiram com a exclusão de quatro transferências próprias. Nenhum dado da fatura de terceiro foi importado no oficial.
 - [x] Cópia isolada e pasta de PDFs/CSV/JSON fictícios removidas; somente o oficial permanece instalado, com uma cópia local real mantida.
-- [ ] Commits com marian4cost na main; release com APK e manifesto de integridade.
-- [ ] Validar downloads públicos, hashes e verificação de atualização no app oficial.
+- [x] Commits com marian4cost enviados à main e tag v3.1.2 publicada; release estável com APK e manifesto de integridade.
+- [x] Uploads com SHA-256 remoto conferido, manifesto público latest idêntico ao gerado e APK público HTTP 200 com tamanho correto. O atualizador oficial confirmou “Você já está na versão mais recente.”, sem erro de limite do GitHub.
 
 ## Roteiro de uso
 
@@ -51,3 +51,7 @@ Importe a fatura PDF completa em **Perfil → Extratos → Importar extrato**. S
 ## Correção encontrada no QA do aparelho
 
 O corretor do teclado alterava partes de nomes próprios. A autocorreção e as sugestões foram desativadas nos campos de identidade do Perfil e nas grafias adicionais de transferências. No Android, o nome digitado foi conferido antes de salvar e ao reabrir o editor; passou a permanecer exatamente como informado, sem alterar o ledger.
+
+## Publicação conferida
+
+Release v3.1.2 estável publicada com APK assinado (96.352.224 bytes), SHA-256 `39bf56295e9d23567e513f4a851fcce185228edc873a7345d40118505b713031`. A tag referencia o código testado; este registro final de validação não altera o aplicativo. O reenvio do APK por HTTP/2 concluiu após uma interrupção da conexão inicial; ambos os assets foram verificados antes de publicar.
