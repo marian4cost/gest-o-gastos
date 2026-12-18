@@ -194,7 +194,7 @@ void main() {
     expect(find.text('Restaurar cópia').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('cash entry is saved as an income and investments filter works', (
+  testWidgets('cash entry is saved and reserve replaces portfolio navigation', (
     tester,
   ) async {
     final storage = await _start(
@@ -208,7 +208,7 @@ void main() {
         ),
         _entry(
           id: 'investment-income',
-          description: 'Resgate investimento QA',
+          description: 'Resgate da Caixinha QA',
           kind: 'income',
           amount: 2500,
           accountGroup: 'investment',
@@ -248,13 +248,74 @@ void main() {
       const Offset(-260, 0),
     );
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.widgetWithText(ChoiceChip, 'Investimentos').hitTestable(),
-    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Reserva').hitTestable());
     await tester.pumpAndSettle();
-    expect(find.text('Resgate investimento QA'), findsOneWidget);
+    expect(find.text('Resgate da Caixinha QA'), findsOneWidget);
     expect(find.text('Conta geral QA'), findsNothing);
+    expect(find.text('Reserva de emergência'), findsOneWidget);
+    expect(find.text('Investimentos'), findsNothing);
+    expect(find.text('Carteira'), findsNothing);
+    expect(find.text('Notas'), findsNothing);
+    expect(find.text('Importar prints'), findsNothing);
     saved = jsonDecode((await storage.getString(_ledgerKey))!) as Map;
     expect((saved['entries'] as List), hasLength(3));
   });
+  testWidgets(
+    'reserve editor saves locally and can return entry to monthly spending',
+    (tester) async {
+      final storage = await _start(tester, ledger: _ledger([]));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _open(tester, 'Gastos');
+      await tester.drag(
+        find.widgetWithText(ChoiceChip, 'Cartão'),
+        const Offset(-260, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(ChoiceChip, 'Reserva').hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Adicionar movimento'));
+      await tester.pumpAndSettle();
+      expect(find.text('Grupo de investimento'), findsNothing);
+      await tester.enterText(
+        find.byType(TextFormField).at(0),
+        'Reserva mensal fictícia',
+      );
+      await tester.enterText(find.byType(TextFormField).at(1), '100,00');
+      await tester.scrollUntilVisible(
+        find.text('Salvar'),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Salvar'));
+      await tester.pumpAndSettle();
+      var saved = jsonDecode((await storage.getString(_ledgerKey))!) as Map;
+      final entry = (saved['entries'] as List).single as Map;
+      expect(entry['investmentGroup'], 'reserve');
+      expect(entry['investmentKind'], 'contribution');
+      expect(entry['investmentClassification'], 'manual');
+      await tester.ensureVisible(find.text('Reserva mensal fictícia'));
+      await tester.tap(find.text('Reserva mensal fictícia'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byType(DropdownButtonFormField<String>).first,
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Contas gerais').last);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Salvar'),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Salvar'));
+      await tester.pumpAndSettle();
+      saved = jsonDecode((await storage.getString(_ledgerKey))!) as Map;
+      expect((saved['entries'] as List).single['accountGroup'], 'general');
+      await _open(tester, 'Gastos');
+      expect(find.text('Reserva mensal fictícia'), findsNothing);
+    },
+  );
 }

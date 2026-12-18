@@ -20,7 +20,7 @@ import 'local_backup.dart';
 import 'sheet_reader.dart';
 import 'statement_page.dart';
 import 'categories_page.dart';
-import 'investments_page.dart';
+import 'emergency_reserve_page.dart';
 
 typedef Record = Map<String, dynamic>;
 final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
@@ -431,8 +431,14 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           if (key == 'entries') _month = monthOf(result['date']);
           if (key == 'purchases') _month = result['firstMonth'] as String;
           if (key != 'payments') {
-            _page = key == 'entries' ? 1 : 2;
-            if (key != 'entries') _expensesTab = 1;
+            if (key == 'entries') {
+              final reserve = investmentGroupOf(result) == 'reserve';
+              _page = reserve ? 2 : 1;
+              if (reserve) _expensesTab = 2;
+            } else {
+              _page = 2;
+              _expensesTab = 1;
+            }
           }
         });
       }
@@ -1087,7 +1093,7 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
           for (final (i, label, symbol) in [
             (0, 'Contas gerais', NeoSymbol.bank),
             (1, 'Cartão', NeoSymbol.card),
-            (2, 'Investimentos', NeoSymbol.investment),
+            (2, 'Reserva', NeoSymbol.wallet),
           ])
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -1109,15 +1115,14 @@ class _LedgerHomeState extends State<LedgerHome> with WidgetsBindingObserver {
     if (_expensesTab == 0) ..._entries(),
     if (_expensesTab == 1) ..._cards(),
     if (_expensesTab == 2)
-      InvestmentsPage(
+      EmergencyReservePage(
         ledger: _analysisLedger,
         hideAmounts: _preferences.hideAmounts,
         referenceMonth: _month,
-        onSave: _save,
-        onAddMovement: (group) => _edit('entries', null, null, {
+        onAddMovement: () => _edit('entries', null, null, {
           'accountGroup': 'investment',
-          'investmentGroup': group,
-          'category': 'Investimentos',
+          'investmentGroup': 'reserve',
+          'category': 'Reserva de emergência',
         }),
         onEditMovement: (entry) => _edit('entries', entry),
       ),
@@ -1506,7 +1511,6 @@ class _RecordEditorState extends State<RecordEditor> {
   late bool _ownTransfer;
   bool _ownTransferChanged = false;
   late String _accountGroup;
-  late String _investmentGroup;
   late String _investmentKind;
   String? _error;
 
@@ -1520,11 +1524,12 @@ class _RecordEditorState extends State<RecordEditor> {
     super.initState();
     final item = widget.item ?? widget.defaults ?? {};
     _kind = item['kind'] as String? ?? 'expense';
-    _accountGroup = item['accountGroup'] == 'investment'
-        ? 'investment'
+    final group = investmentGroupOf(Map<String, dynamic>.from(item));
+    _accountGroup = group == 'reserve'
+        ? 'reserve'
+        : group == 'portfolio'
+        ? 'excluded'
         : 'general';
-    _investmentGroup =
-        investmentGroupOf(Map<String, dynamic>.from(item)) ?? 'portfolio';
     _investmentKind =
         item['investmentKind'] as String? ??
         (_kind == 'expense' ? 'contribution' : 'other');
@@ -1763,12 +1768,15 @@ class _RecordEditorState extends State<RecordEditor> {
             'description': description,
             'amount': _money('amount'),
             'type': _value('type'),
-            'accountGroup': _accountGroup,
+            'accountGroup': _accountGroup == 'general'
+                ? 'general'
+                : 'investment',
             'investmentClassification': 'manual',
-            if (_accountGroup == 'investment')
-              'investmentKind': _investmentKind,
-            if (_accountGroup == 'investment')
-              'investmentGroup': _investmentGroup,
+            if (_accountGroup != 'general') 'investmentKind': _investmentKind,
+            if (_accountGroup != 'general')
+              'investmentGroup': _accountGroup == 'reserve'
+                  ? 'reserve'
+                  : 'portfolio',
             'method': _value('method'),
             'party': _kind == 'income' ? _value('party') : '',
             'category': _kind == 'expense'
@@ -1856,14 +1864,11 @@ class _RecordEditorState extends State<RecordEditor> {
               if (collection == 'entries') ...[
                 _dropdown('Área', _accountGroup, [
                   ('general', 'Contas gerais'),
-                  ('investment', 'Investimentos'),
+                  ('reserve', 'Reserva de emergência'),
+                  if (_accountGroup == 'excluded')
+                    ('excluded', 'Fora do orçamento (registro antigo)'),
                 ], (value) => _accountGroup = value),
-                if (_accountGroup == 'investment')
-                  _dropdown('Grupo de investimento', _investmentGroup, [
-                    ('portfolio', 'Carteira'),
-                    ('reserve', 'Reservas e porquinhos'),
-                  ], (value) => _investmentGroup = value),
-                if (_accountGroup == 'investment')
+                if (_accountGroup == 'reserve')
                   _dropdown(
                     'Tipo do movimento',
                     _investmentKind,

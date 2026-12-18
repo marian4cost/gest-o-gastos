@@ -378,7 +378,7 @@ StatementImportPlan planStatementImport(
         note: accountAmbiguous
             ? 'Há lançamento manual igual sem conta identificada. Confira se é desta conta antes de importar.'
             : isInvestment
-            ? 'Movimentação de investimento: ${investmentGroupOf(investment) == 'reserve' ? 'Reservas' : 'Carteira'}. Não compõe receitas ou despesas de consumo.${row.accountKey == null ? ' $sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.' : ''}'
+            ? '${investmentGroupOf(investment) == 'reserve' ? 'Reserva de emergência' : 'Movimento fora do orçamento mensal'}. Não compõe receitas ou despesas de consumo.${row.accountKey == null ? ' $sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.' : ''}'
             : row.accountKey == null
             ? '$sourceFormat sem conta identificada; confirme possíveis duplicidades de outros extratos.'
             : 'Lançamento liquidado importado do extrato.',
