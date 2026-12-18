@@ -2,9 +2,11 @@
 
 App Flutter para Android que reúne receitas, despesas diretas, cartões e faturas. Os dados ficam no próprio aparelho.
 
-Na versão 3.1, **Gastos → Investimentos** separa Carteira, Reservas e Notas. Prints são lidos no aparelho e passam por uma prévia editável. A carteira guarda posições datadas e mostra barras clicáveis; resumos de corretagem ficam separados das quantidades e do consumo. A Home exclui movimentos de investimento dos totais de renda e de consumo. O gráfico de pizza abre a organização de categorias.
+Na versão 3.2, o foco é monitorar ganhos e gastos de cada mês. A área de investimentos foi substituída por **Gastos → Reserva**, com aportes, resgates e rendimentos da reserva de emergência. Carteira por ativo, notas de corretagem e leitura de prints foram removidas. As importações de extratos e faturas, os gráficos e a organização de categorias continuam disponíveis.
 
-Veja o [mapa de uso das novas funções](docs/mapa-de-uso-3.1.0.md), incluindo a importação de faturas com cadastro de cartão na própria prévia.
+A reserva mostra a variação dos movimentos liquidados até o mês escolhido, incluindo o histórico anterior. Não consulta saldo bancário nem inventa valores ausentes. Aplicações, resgates e transferências próprias identificadas ficam fora do consumo mensal. Registros antigos permanecem compatíveis com cópias locais; a atualização não apaga dados automaticamente.
+
+Veja o [mapa de uso e validação da versão 3.2](docs/qa-release-3.2.0.md).
 
 ## Instalar e atualizar
 
@@ -50,7 +52,7 @@ No cartão, o principal identificado da transferência deixa de ser consumo; **a
 
 - **Início** reúne faturas, entradas e saídas pagas, movimento líquido, evolução do caixa e distribuição dos gastos por categoria.
 - **Atividades** apresenta o histórico por data, com busca e filtros de entradas, saídas, pagamentos e compras de cartão.
-- **Gastos** filtra contas gerais, cartões e movimentações de investimentos. Use o calendário para escolher o mês. Os ícones de lixeira e o botão Selecionar permitem remover registros após confirmação.
+- **Gastos** filtra contas gerais, cartões e reserva de emergência. Use o calendário para escolher o mês. Os ícones de lixeira e o botão Selecionar permitem remover registros após confirmação.
 - **Perfil** guarda nome, avatar ou foto local, tema, sons e vibração. Também dá acesso aos extratos, cópia local e atualizações.
 - O botão de olho oculta os valores e essa preferência é mantida ao reabrir. O gráfico de evolução usa movimentações liquidadas e pagamentos efetivos de fatura.
 
@@ -76,7 +78,7 @@ Aumente a versão e o número de compilação em `pubspec.yaml`, gere o APK com 
 Gere também o manifesto com Python 3.11 ou superior e anexe os dois arquivos ao mesmo rascunho antes de publicar a release estável mais recente.
 
 ```sh
-python3 tool/generate_update_manifest.py v3.1.2 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
+python3 tool/generate_update_manifest.py v3.2.0 build/app/outputs/flutter-apk/app-release.apk --output /tmp/gestao-gastos-update.json
 ```
 
 O atualizador lê `gestao-gastos-update.json` do download direto da release mais recente. Esse arquivo contém somente a tag, as notas, o nome, o tamanho e o SHA-256 do APK. Se o arquivo estiver ausente, o app consulta a API REST para manter a compatibilidade com releases anteriores.
