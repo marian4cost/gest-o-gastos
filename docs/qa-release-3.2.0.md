@@ -44,7 +44,7 @@ Validação no Android conectado em 18/12/2026, com dados fictícios e posterior
 - [x] Removidas as pastas identificadas de cópias do próprio app (migração 2.2.1 e atualizações 2.2.2/3.0.0/3.1.0/3.1.1/3.1.2) e o CSV/pasta de QA desta rodada. Somente o pacote oficial permaneceu instalado.
 - [x] App deixado aberto em Início, dezembro de 2026, pronto para novos registros.
 
-A planilha externa `Validacao-Gastos.xlsx` foi preservada: a revisão automática rejeitou sua exclusão porque sua origem como arquivo de QA não foi comprovada. Isso não deixou registros financeiros dentro do app.
+A limpeza foi concluída após o usuário confirmar que `Validacao-Gastos.xlsx` também era um arquivo de QA e autorizar sua exclusão. A planilha foi removida do celular, e a verificação final não encontrou arquivos ou pastas com o nome do app em Downloads (até dois níveis). Os dados do aplicativo permanecem zerados.
 
 APK: 64.732.873 bytes; SHA-256 `7a8c81c303186ab854ea59be463d78706c75efa1023330ec5c8f3898015d8703`. Certificado oficial SHA-256 `4469ab6a10017c4c2d6764e61dd8f1be7655b470c90c2306485b0741b5bbeed7`. Suporte a arm64-v8a, armeabi-v7a e x86_64.
 
