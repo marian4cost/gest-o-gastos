@@ -6,7 +6,7 @@ Na versão 3.2, o foco é monitorar ganhos e gastos de cada mês. A área de inv
 
 A reserva mostra a variação dos movimentos liquidados até o mês escolhido, incluindo o histórico anterior. Não consulta saldo bancário nem inventa valores ausentes. Aplicações, resgates e transferências próprias identificadas ficam fora do consumo mensal. Registros antigos permanecem compatíveis com cópias locais; a atualização não apaga dados automaticamente.
 
-Veja o [mapa de uso e validação da versão 3.2](docs/qa-release-3.2.0.md).
+Veja o [mapa de uso da versão 3.2](docs/mapa-de-uso-3.2.0.md), com o passo a passo para importar extratos e faturas sem duplicar os gastos e acompanhar a reserva. Os resultados dos testes estão no [registro de QA](docs/qa-release-3.2.0.md).
 
 ## Instalar e atualizar
 
